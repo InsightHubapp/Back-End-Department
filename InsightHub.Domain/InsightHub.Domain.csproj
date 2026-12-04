@@ -8,5 +8,7 @@
     <PackageReference Include="Hangfire" Version="1.8.23" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.1.7" />
+    <!-- Pinned above the vulnerable 2.4.1 that Swashbuckle pulls in (GHSA-v5pm-xwqc-g5wc). -->
+    <PackageReference Include="Microsoft.OpenApi" Version="2.13.1" />
   </ItemGroup>
 </Project>
