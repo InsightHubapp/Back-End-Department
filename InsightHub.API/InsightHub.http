@@ -1,47 +1,101 @@
 @InsightHub_HostAddress = http://localhost:5043
 
-###
-# Test API
-GET {{InsightHub_HostAddress}}/api/test
-Accept: application/json
+# Paste the "token" value from the Login response here.
+@token = PASTE_JWT_HERE
 
-###
-# Register User
-POST {{InsightHub_HostAddress}}/api/users/register
+### Register
+POST {{InsightHub_HostAddress}}/api/Account/register
 Content-Type: application/json
 
 {
-  "firstName": "Nour",
-  "lastName": "Mohamed",
-  "userName": "nour5080",
+  "firstName": "Test",
+  "lastName": "User",
+  "email": "test.user@example.com",
   "gender": 1,
   "birthDate": "2000-05-10",
   "collage": "Computer Science",
-  "isgraduated": false,
-  "userJobs": [
-    {
-      "jobId": 1
-    },
-    {
-      "jobId": 2
-    }
-  ],
-  "email": "nour@example.com",
-  "password": "123456",
-  "confirmPassword": "123456"
+  "isEmployed": false,
+  "password": "Test@12345",
+  "confirmPassword": "Test@12345"
 }
 
-###
-# Get All Users
-GET {{InsightHub_HostAddress}}/api/users
-Accept: application/json
+### Login
+POST {{InsightHub_HostAddress}}/api/Account/login
+Content-Type: application/json
 
-###
-# Get User By Id
-GET {{InsightHub_HostAddress}}/api/users/1
-Accept: application/json
+{
+  "email": "test.user@example.com",
+  "password": "Test@12345"
+}
 
-###
-# Delete User
-DELETE {{InsightHub_HostAddress}}/api/users/1
-Accept: application/json
+### Profile
+GET {{InsightHub_HostAddress}}/api/Account/profile
+Authorization: Bearer {{token}}
+
+### Send OTP
+POST {{InsightHub_HostAddress}}/api/Account/send-otp
+Content-Type: application/json
+
+{
+  "email": "test.user@example.com"
+}
+
+### Verify OTP
+POST {{InsightHub_HostAddress}}/api/Account/verify-otp
+Content-Type: application/json
+
+{
+  "email": "test.user@example.com",
+  "otp": "123456"
+}
+
+### Survey questions
+GET {{InsightHub_HostAddress}}/api/Survey/questions
+Authorization: Bearer {{token}}
+
+### Career quiz questions
+GET {{InsightHub_HostAddress}}/api/CareerQuiz/questions
+Authorization: Bearer {{token}}
+
+### Career quiz full match (send every question returned above; this is only the shape)
+POST {{InsightHub_HostAddress}}/api/CareerQuiz/full-match
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "answers": [
+    { "questionId": 111, "answerValue": 4 },
+    { "questionId": 121, "answerValue": 1 }
+  ]
+}
+
+### Career quiz last result
+GET {{InsightHub_HostAddress}}/api/CareerQuiz/result
+Authorization: Bearer {{token}}
+
+### Interview questions for a track
+POST {{InsightHub_HostAddress}}/api/InterviewQuiz/Questions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "trackName": "Backend Dev"
+}
+
+### News for the user's track categories
+POST {{InsightHub_HostAddress}}/api/News?page=1&pageSize=15
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+[
+  { "categoryName": "IT Jobs" }
+]
+
+### Job offers for the user's track categories
+POST {{InsightHub_HostAddress}}/api/JobsOffers?page=1&pageSize=15
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+[
+  { "categoryName": "IT Jobs" }
+]
