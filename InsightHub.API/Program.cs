@@ -3,6 +3,7 @@ using InsightHub.API.Middlewares;
 using InsightHub.Application.Interfaces;
 using InsightHub.Infrastructure;
 using InsightHub.Infrastructure.Persistence;
+using InsightHub.Infrastructure.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
@@ -77,6 +78,9 @@ namespace InsightHub
             builder.Services.Configure<DataAnalysisSettings>(
                 builder.Configuration.GetSection("DataAnalysis"));
 
+            builder.Services.Configure<MarketDataSettings>(
+                builder.Configuration.GetSection(MarketDataSettings.SectionName));
+
             builder.Services.AddHangfire(config =>
                 config.UseSqlServerStorage(
                     builder.Configuration.GetConnectionString("DefaultConnection")));
@@ -113,7 +117,13 @@ namespace InsightHub
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
                 SeedData.InitializeAsync(db).GetAwaiter().GetResult();
-                await DummyDataSeeder.SeedMarketDataAsync(db, userManager);
+
+                // Fake market data is for local development only (see README "Market data").
+                if (DummyDataSeeder.IsEnabled(app.Environment.IsDevelopment(), app.Configuration))
+                {
+                    app.Logger.LogWarning("Seeding SYNTHETIC market data ({Key}=true). Do not use this database for real users.", DummyDataSeeder.EnabledConfigKey);
+                    await DummyDataSeeder.SeedMarketDataAsync(db, userManager);
+                }
             }
 
             // Uses GlobalExceptionHandler: logs the full error, returns a safe ProblemDetails body.

@@ -3,11 +3,19 @@ using InsightHub.Domain.Entities;
 using InsightHub.Domain.Enums;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace InsightHub.Infrastructure.Persistence;
 
+/// <summary>
+/// Creates fake employed users (synthetic "market data") for local development only.
+/// Never run this against a real database: the numbers are random and would be shown to users as real.
+/// </summary>
 public static class DummyDataSeeder
 {
+    /// <summary>Config key that must be "true" (and the environment must be Development) for seeding to run.</summary>
+    public const string EnabledConfigKey = "Seeding:MarketData";
+
     private const int TargetUserCount = 2000;
     private const string UserNamePrefix = "market_emp_";
 
@@ -21,6 +29,19 @@ public static class DummyDataSeeder
         "Faculty of Information Systems",
         "Faculty of Science"
     ];
+
+    /// <summary>
+    /// Seeding runs only when BOTH are true: the app runs in Development, and Seeding:MarketData is "true".
+    /// The flag is off by default, so a missing setting never seeds.
+    /// </summary>
+    public static bool IsEnabled(bool isDevelopment, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        if (!isDevelopment) return false;
+
+        return bool.TryParse(configuration[EnabledConfigKey], out var enabled) && enabled;
+    }
 
     public static async Task SeedMarketDataAsync(AppDbContext context, UserManager<ApplicationUser> userManager)
     {

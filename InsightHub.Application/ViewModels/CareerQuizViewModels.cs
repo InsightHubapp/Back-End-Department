@@ -73,6 +73,8 @@ namespace InsightHub.Application.ViewModels
     {
         public TrackResultViewModel Track { get; set; } = new();
         public double TrackSimilarityScore { get; set; }
+        /// <summary>False when the track has too few survey respondents; TrackSimilarityScore is then 0 and CombinedScore is aptitude only.</summary>
+        public bool HasMarketData { get; set; }
         public double CombinedScore { get; set; } 
         public string SimilarityMessage { get; set; } = string.Empty;
         public MarketInsightsViewModel MarketInsights { get; set; } = new();
@@ -80,6 +82,10 @@ namespace InsightHub.Application.ViewModels
 
     public class MarketInsightsViewModel
     {
+        /// <summary>False when fewer than MinResponsesRequired professionals answered; averages are then 0 / "N/A".</summary>
+        public bool HasEnoughData { get; set; }
+        public int MinResponsesRequired { get; set; }
+        /// <summary>Employed users in the track who answered the shared survey questions.</summary>
         public int TotalEmployeesInTrack { get; set; }
         public double AvgTechnicalLevel { get; set; }
         public double AvgSoftSkills { get; set; }

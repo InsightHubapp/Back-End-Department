@@ -100,9 +100,31 @@ public static class CareerQuizDecisionEngine
     private const double AptitudeWeight = 0.4;
     private const double SimilarityWeight = 0.6;
 
-    public static double ComputeCombinedScore(double aptitudePercentage, double similarityScore)
+    /// <summary>
+    /// Combined score = 40% aptitude + 60% similarity.
+    /// When the track has no usable market data (similarityScore is null), the score is aptitude only,
+    /// so a track is not pushed down just because few professionals have answered the survey yet.
+    /// </summary>
+    public static double ComputeCombinedScore(double aptitudePercentage, double? similarityScore)
     {
-        return Math.Round((aptitudePercentage * AptitudeWeight) + (similarityScore * SimilarityWeight), 1);
+        if (similarityScore is null)
+        {
+            return Math.Round(aptitudePercentage, 1);
+        }
+
+        return Math.Round((aptitudePercentage * AptitudeWeight) + (similarityScore.Value * SimilarityWeight), 1);
+    }
+
+    /// <summary>Number of distinct users behind a set of survey responses.</summary>
+    public static int CountRespondents(IEnumerable<SurveyResponse> responses)
+    {
+        return responses.Select(r => r.UserId).Distinct().Count();
+    }
+
+    /// <summary>True when a track has at least the minimum number of respondents (minimum is never below 1).</summary>
+    public static bool HasEnoughMarketData(int respondentCount, int minRespondents)
+    {
+        return respondentCount >= Math.Max(1, minRespondents);
     }
 
     public static string MapEnvironment(int value)
@@ -126,7 +148,7 @@ public static class CareerQuizDecisionEngine
             _ => "N/A"
         };
     }
-    public static string GenerateSimilarityMessage(double combinedScore, double aptitudePercentage, double similarityScore, string trackName)
+    public static string GenerateSimilarityMessage(double combinedScore, double aptitudePercentage, double? similarityScore, string trackName)
     {
         var aptitudeLevel = aptitudePercentage switch
         {
@@ -134,6 +156,11 @@ public static class CareerQuizDecisionEngine
             >= 50 => "moderate aptitude",
             _ => "low aptitude quiz score"
         };
+
+        if (similarityScore is null)
+        {
+            return $"Based on your quiz only: you show {aptitudeLevel} for {trackName}. Not enough professionals in this track have answered our survey yet, so we can't compare your work preferences with theirs.";
+        }
 
         var similarityLevel = similarityScore switch
         {

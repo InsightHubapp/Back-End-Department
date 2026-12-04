@@ -4,6 +4,7 @@ using InsightHub.Domain.Entities;
 using InsightHub.Infrastructure.Services;
 using InsightHub.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace InsightHub.Infrastructure.Services;
 
@@ -12,11 +13,12 @@ public class CareerQuizService : ICareerQuizService
     private readonly AppDbContext _db;
     private static readonly int[] SharedQuestionIds = Enumerable.Range(111, 10).ToArray();
     private static readonly int[] MultiChoiceIds = { 113, 114, 115 };
+    private readonly int _minResponsesPerTrack;
 
-
-    public CareerQuizService(AppDbContext db)
+    public CareerQuizService(AppDbContext db, IOptions<MarketDataSettings> marketDataOptions)
     {
         _db = db;
+        _minResponsesPerTrack = Math.Max(1, marketDataOptions.Value.MinResponsesPerTrack);
     }
 
     public async Task<List<CareerQuizQuestionViewModel>> GetQuestionsAsync()
@@ -98,6 +100,7 @@ public class CareerQuizService : ICareerQuizService
                 TrackSimilarityScore = t.TrackSimilarityScore,
                 CombinedScore = t.CombinedScore,
                 SimilarityMessage = t.SimilarityMessage,
+                HasMarketData = CareerQuizDecisionEngine.HasEnoughMarketData(t.TotalEmployeesInTrack, _minResponsesPerTrack),
                 MarketInsights = new CareerQuizStoredMarketInsightsViewModel
                 {
                     TotalEmployeesInTrack = t.TotalEmployeesInTrack,
@@ -177,20 +180,22 @@ public class CareerQuizService : ICareerQuizService
 
             var combinedScore = CareerQuizDecisionEngine.ComputeCombinedScore(
                 track.Percentage,
-                similarity.Score
+                similarity
             );
 
             var message = CareerQuizDecisionEngine.GenerateSimilarityMessage(
                 combinedScore,
                 track.Percentage,
-                similarity.Score,
+                similarity,
                 track.TrackName
             );
 
             allTrackResults.Add(new TrackAverageMatchViewModel
             {
                 Track = track,
-                TrackSimilarityScore = similarity.Score,
+                // 0 when there is not enough market data; HasMarketData tells the client which case it is.
+                TrackSimilarityScore = similarity ?? 0,
+                HasMarketData = similarity.HasValue,
                 CombinedScore = combinedScore,
                 SimilarityMessage = message,
                 MarketInsights = marketInsights
@@ -267,7 +272,11 @@ public class CareerQuizService : ICareerQuizService
         await _db.SaveChangesAsync();
     }
 
-    private async Task<(double Score, string Message)> CalculateTrackAverageSimilarityAsync(Dictionary<int, double> graduateAnswers, int trackId)
+    /// <summary>
+    /// Returns null when fewer than MarketData:MinResponsesPerTrack employed users in the track
+    /// have answered the shared questions (111-120); otherwise the similarity score (0-100).
+    /// </summary>
+    private async Task<double?> CalculateTrackAverageSimilarityAsync(Dictionary<int, double> graduateAnswers, int trackId)
     {
         var employedIds = await _db.Users.AsNoTracking()
             .Where(u => u.IsEmployed && u.TrackId == trackId)
@@ -276,30 +285,24 @@ public class CareerQuizService : ICareerQuizService
 
         if (employedIds.Count == 0)
         {
-            return (0, "No market data yet");
+            return null;
         }
 
         var responses = await _db.SurveyResponses.AsNoTracking()
             .Where(r => employedIds.Contains(r.UserId) && SharedQuestionIds.Contains(r.QuestionId))
             .ToListAsync();
 
-        if (responses.Count == 0)
+        var respondents = CareerQuizDecisionEngine.CountRespondents(responses);
+        if (!CareerQuizDecisionEngine.HasEnoughMarketData(respondents, _minResponsesPerTrack))
         {
-            return (0, "No market data yet");
+            return null;
         }
 
-        var score = CareerQuizDecisionEngine.ComputeSimilarityScore(
+        return CareerQuizDecisionEngine.ComputeSimilarityScore(
             SharedQuestionIds,
             MultiChoiceIds,
             graduateAnswers,
             responses);
-
-        if (score <= 0)
-        {
-            return (0, "No market data yet");
-        }
-
-        return (score, string.Empty);
     }
 
     private async Task<MarketInsightsViewModel> GetMarketInsightsAsync(int trackId)
@@ -310,13 +313,28 @@ public class CareerQuizService : ICareerQuizService
 
         if (users.Count == 0)
         {
-            return new MarketInsightsViewModel { TotalEmployeesInTrack = 0 };
+            return NotEnoughMarketData(0);
         }
 
         var userIds = users.Select(u => u.Id).ToList();
         var responses = await _db.SurveyResponses.AsNoTracking()
             .Where(r => userIds.Contains(r.UserId))
             .ToListAsync();
+
+        // Same rule as similarity: count only users who answered the shared questions (111-120).
+        var respondentIds = responses
+            .Where(r => SharedQuestionIds.Contains(r.QuestionId))
+            .Select(r => r.UserId)
+            .ToHashSet();
+
+        if (!CareerQuizDecisionEngine.HasEnoughMarketData(respondentIds.Count, _minResponsesPerTrack))
+        {
+            return NotEnoughMarketData(respondentIds.Count);
+        }
+
+        // Averages use respondents only, so users who never took the survey don't skew them.
+        users = users.Where(u => respondentIds.Contains(u.Id)).ToList();
+        responses = responses.Where(r => respondentIds.Contains(r.UserId)).ToList();
 
         var experienceValues = users
             .Where(u => u.YearsExperience.HasValue)
@@ -341,6 +359,8 @@ public class CareerQuizService : ICareerQuizService
 
         return new MarketInsightsViewModel
         {
+            HasEnoughData = true,
+            MinResponsesRequired = _minResponsesPerTrack,
             TotalEmployeesInTrack = users.Count,
             AvgYearsExperience = experienceValues.Count == 0 ? 0 : Math.Round(experienceValues.Average(), 1),
             AvgTechnicalLevel = GetAvg(116),
@@ -359,6 +379,18 @@ public class CareerQuizService : ICareerQuizService
             AvgOwnership = GetAvg(108),
             AvgCollaboration = GetAvg(109),
             AvgResilience = GetAvg(110)
+        };
+    }
+
+    private MarketInsightsViewModel NotEnoughMarketData(int respondentCount)
+    {
+        return new MarketInsightsViewModel
+        {
+            HasEnoughData = false,
+            MinResponsesRequired = _minResponsesPerTrack,
+            TotalEmployeesInTrack = respondentCount,
+            MostCommonEnvironment = "N/A",
+            MostCommonCompanySize = "N/A"
         };
     }
 

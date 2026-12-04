@@ -152,6 +152,17 @@ FinalSimilarity = mean(SlotSimilarity[Q]) × 100
 | Q116 – Technical Level | 4 | 4.5 | 87.5% |
 | Q117 – Soft Skills | 3 | 4.0 | 75.0% |
 | Q118 – Salary Satisfaction | 4 | 3.2 | 80.0% |
+
+### Market Data
+
+Market data comes **only from real employed users** who answered the survey (`POST /api/Survey/submit`).
+
+- **Minimum sample per track:** a track needs at least `MarketData:MinResponsesPerTrack` employed users (default **20**) who answered Q111–120. Below that:
+  - `hasMarketData = false`, `trackSimilarityScore = 0`
+  - `combinedScore` = aptitude % only (otherwise `0.4 × aptitude + 0.6 × similarity`)
+  - `marketInsights.hasEnoughData = false`, averages are `0` / `"N/A"`; `totalEmployeesInTrack` shows how many have answered so far
+- **Synthetic data (Development only):** `DummyDataSeeder` creates 2,000 fake employed users with random answers. It runs only when the environment is `Development` **and** `Seeding:MarketData` is `true` (off by default). Never point it at a database real users see, and never ship it as real data.
+
  
 ---
  
@@ -312,6 +323,15 @@ dotnet ef database update
 # Run the project (SeedData runs automatically on startup)
 dotnet run
 ```
+
+Optional settings (`appsettings.json` or `appsettings.Development.json`):
+
+```json
+"MarketData": { "MinResponsesPerTrack": 20 },
+"Seeding": { "MarketData": false }
+```
+
+Set `Seeding:MarketData` to `true` **only in `appsettings.Development.json`** if you want fake market data locally.
  
 > The app seeds all tracks, category labels, questions (101–160), and question options automatically on first run.
  
@@ -325,10 +345,18 @@ dotnet run
 |---|---|---|
 | Happy Path | 50 valid answers | 3 tracks with similarity scores |
 | Incomplete submission | Missing Q111–120 | `400 Bad Request` |
-| No market data | No employed users in top track | `similarityScore = 0`, message = "No market data yet" |
+| Not enough market data | Fewer than `MinResponsesPerTrack` respondents in a track | `hasMarketData = false`, `combinedScore` = aptitude %, message starts "Based on your quiz only" |
 | Duplicate submission | Same user submits twice | Latest values overwrite, no duplicates |
 | All "No" answers | answerValue = 0 for all quiz Qs | Track score = 0%, excluded from top 3 |
  
+### Running the tests
+
+```bash
+dotnet test InsightHub.Tests
+```
+
+`InsightHub.Tests` (xUnit) covers the market-data threshold, the combined score with and without market data, and the Development-only seeding gate.
+
 ### Performance Targets
  
 | Endpoint | Target |
