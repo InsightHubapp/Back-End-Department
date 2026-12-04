@@ -41,17 +41,31 @@ public class CareerQuizController : ControllerBase
             return Unauthorized();
         }
 
-        var submittedIds = model.Answers.Select(a => a.QuestionId).ToHashSet();
-        var missingShared = Enumerable.Range(111, 10).Where(id => !submittedIds.Contains(id)).ToList();
-        var missingQuiz = Enumerable.Range(121, 25).Where(id => !submittedIds.Contains(id)).ToList();
+        var duplicateIds = model.Answers
+            .GroupBy(a => a.QuestionId)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .OrderBy(id => id)
+            .ToList();
 
-        if (missingShared.Count > 0 || missingQuiz.Count > 0)
+        if (duplicateIds.Count > 0)
+        {
+            return BadRequest(new
+            {
+                message = "Each question can only be answered once.",
+                duplicateQuestionIds = duplicateIds
+            });
+        }
+
+        var missing = await _careerQuizService.GetMissingQuestionsAsync(model.Answers.Select(a => a.QuestionId));
+
+        if (missing.HasMissing)
         {
             return BadRequest(new
             {
                 message = "Cannot process full-match. Some questions are missing.",
-                missingSharedInsights = missingShared,
-                missingCareerQuiz = missingQuiz
+                missingSharedInsights = missing.MissingSharedInsights,
+                missingCareerQuiz = missing.MissingCareerQuiz
             });
         }
 

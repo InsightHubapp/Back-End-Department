@@ -25,7 +25,7 @@ InsightHub bridges the gap between computer science graduates and the real job m
  
 InsightHub targets **unemployed CS graduates and students** who struggle to choose a career path. Instead of generic personality tests, the platform:
  
-1. Assesses aptitude across 10 tech tracks using 40 Yes/No questions
+1. Assesses aptitude across 9 tech tracks using 40 Yes/No questions
 2. Compares the graduate's preferences against **real data** from employed professionals
 3. Returns a **similarity score** showing how well the graduate fits each track's real-world environment
 ---
@@ -34,7 +34,7 @@ InsightHub targets **unemployed CS graduates and students** who struggle to choo
  
 | Feature | Description |
 |---|---|
-| 🧠 Career Quiz | 40 Yes/No questions across 10 tech tracks |
+| 🧠 Career Quiz | 40 Yes/No questions across 9 tech tracks |
 | 📊 Market Similarity | Cosine-style slot similarity vs. employed professionals |
 | 👥 Professional Persona | Behavioral benchmarks from real employees (teamwork, resilience, etc.) |
 | 🏷️ Category Labels | Tracks grouped by industry category (IT, Creative, Engineering, Scientific) |
@@ -91,7 +91,7 @@ Answers 50 Questions
   └── Q121-160 → Career Quiz (Yes/No: aptitude per track)
        ↓
 Algorithm Processing
-  ├── Score 10 tracks → Pick Top 3
+  ├── Score 9 tracks → Pick Top 3
   ├── Calculate Similarity vs. employed professionals (per track)
   └── Aggregate Market Insights (salary, environment, behavioral traits)
        ↓
@@ -123,11 +123,12 @@ Results Returned
  
 ### Track Scoring
  
-For each track (IDs 121–160, 4 questions per track):
+For each track, using career quiz questions 121–160 (4 questions per track, plus one extra question for Backend, Frontend, AI/ML and QA/Testing, so those have 5):
  
 ```
 Score      = count of "Yes" answers (answerValue = 1)
-Percentage = (Score / 4) × 100
+MaxScore   = number of quiz questions for the track (4 or 5)
+Percentage = (Score / MaxScore) × 100
 Top 3      = OrderByDescending(Percentage).ThenByDescending(Score).Take(3)
 ```
  
@@ -204,7 +205,7 @@ Submits answers and triggers the full matching pipeline.
     {
       "track": {
         "trackId": 2,
-        "trackName": "Backend",
+        "trackName": "Backend Dev",
         "score": 4,
         "maxScore": 5,
         "percentage": 80.0
@@ -229,7 +230,7 @@ Submits answers and triggers the full matching pipeline.
       }
     }
   ],
-  "message": "Top track: Backend."
+  "message": "Top recommendation: Backend Dev."
 }
 ```
  
@@ -262,9 +263,9 @@ QuestionOption    // QuestionId, Text, NumericValue (for MultiChoice questions)
  
 | ID | Track | Category |
 |---|---|---|
-| 2 | Backend | IT Jobs |
-| 3 | Frontend | IT Jobs · Creative & Design |
-| 4 | Mobile | IT Jobs |
+| 2 | Backend Dev | IT Jobs |
+| 3 | Frontend Dev | IT Jobs · Creative & Design |
+| 4 | Mobile Dev | IT Jobs |
 | 5 | Game Dev | IT Jobs · Creative & Design |
 | 6 | Cybersecurity | IT Jobs |
 | 7 | Embedded | IT Jobs · Engineering |

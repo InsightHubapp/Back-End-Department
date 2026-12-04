@@ -50,6 +50,13 @@ namespace InsightHub.Application.ViewModels
         public int AnswerValue { get; set; }
     }
 
+    public class FullMatchMissingQuestionsViewModel
+    {
+        public List<int> MissingSharedInsights { get; set; } = new();
+        public List<int> MissingCareerQuiz { get; set; } = new();
+        public bool HasMissing => MissingSharedInsights.Count > 0 || MissingCareerQuiz.Count > 0;
+    }
+
     public class SubmitFullMatchViewModel
     {
         [Required]

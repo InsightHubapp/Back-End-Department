@@ -47,6 +47,25 @@ public class CareerQuizService : ICareerQuizService
             .ToList();
     }
 
+    public async Task<FullMatchMissingQuestionsViewModel> GetMissingQuestionsAsync(IEnumerable<int> submittedQuestionIds)
+    {
+        var submitted = submittedQuestionIds.ToHashSet();
+
+        // Same source as CalculateTopTracksAsync: every seeded career quiz question.
+        var requiredQuizIds = await _db.Questions
+            .AsNoTracking()
+            .Where(q => q.IsCareerQuiz && q.TrackId != null)
+            .Select(q => q.Id)
+            .OrderBy(id => id)
+            .ToListAsync();
+
+        return new FullMatchMissingQuestionsViewModel
+        {
+            MissingSharedInsights = SharedQuestionIds.Where(id => !submitted.Contains(id)).ToList(),
+            MissingCareerQuiz = requiredQuizIds.Where(id => !submitted.Contains(id)).ToList()
+        };
+    }
+
     public async Task<CareerQuizStoredResultViewModel?> GetStoredResultAsync(string userId)
     {
         var result = await _db.QuizResults
