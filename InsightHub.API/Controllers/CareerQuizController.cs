@@ -78,10 +78,7 @@ public class CareerQuizController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
-        catch (Exception ex)
-        {
-            return StatusCode(500, new { message = "An internal error occurred.", details = ex.Message });
-        }
+        // Any other exception is handled by GlobalExceptionHandler (logged + safe 500 response).
     }
 
     [HttpGet("result")]

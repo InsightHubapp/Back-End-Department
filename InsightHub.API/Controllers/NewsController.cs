@@ -8,6 +8,9 @@ namespace InsightHub.API.Controllers;
 [Route("api/[controller]")]
 public class NewsController : ControllerBase
 {
+    private const int MaxPageSize = 50;
+    private const int MaxPage = 10_000;
+
     private readonly INewsQuery _query;
 
     public NewsController(INewsQuery query)
@@ -21,6 +24,16 @@ public class NewsController : ControllerBase
         if (userTracks == null || userTracks.Count == 0)
         {
             return BadRequest("No tracks provided.");
+        }
+
+        if (page < 1 || page > MaxPage)
+        {
+            return BadRequest($"page must be between 1 and {MaxPage}.");
+        }
+
+        if (pageSize < 1 || pageSize > MaxPageSize)
+        {
+            return BadRequest($"pageSize must be between 1 and {MaxPageSize}.");
         }
 
         var categories = userTracks

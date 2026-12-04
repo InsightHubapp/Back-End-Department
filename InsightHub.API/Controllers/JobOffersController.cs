@@ -8,6 +8,9 @@ namespace InsightHub.API.Controllers;
 [Route("api/JobsOffers")]
 public class JobOffersController : ControllerBase
 {
+    private const int MaxPageSize = 50;
+    private const int MaxPage = 10_000;
+
     private readonly IJobOffersQuery _query;
 
     public JobOffersController(IJobOffersQuery query)
@@ -21,6 +24,16 @@ public class JobOffersController : ControllerBase
         if (userTracks == null || userTracks.Count == 0)
         {
             return BadRequest("UserTracks is required");
+        }
+
+        if (page < 1 || page > MaxPage)
+        {
+            return BadRequest($"page must be between 1 and {MaxPage}.");
+        }
+
+        if (pageSize < 1 || pageSize > MaxPageSize)
+        {
+            return BadRequest($"pageSize must be between 1 and {MaxPageSize}.");
         }
 
         var categories = userTracks

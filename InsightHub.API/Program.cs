@@ -1,9 +1,9 @@
 using Hangfire;
+using InsightHub.API.Middlewares;
 using InsightHub.Application.Interfaces;
 using InsightHub.Infrastructure;
 using InsightHub.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
@@ -31,6 +31,9 @@ namespace InsightHub
             .AddDefaultTokenProviders();
 
             builder.Services.AddControllers();
+
+            builder.Services.AddProblemDetails();
+            builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
             var jwtKey = builder.Configuration["Jwt:Key"];
             if (string.IsNullOrWhiteSpace(jwtKey))
@@ -113,21 +116,8 @@ namespace InsightHub
                 await DummyDataSeeder.SeedMarketDataAsync(db, userManager);
             }
 
-            app.UseExceptionHandler(errorApp =>
-            {
-                errorApp.Run(async context =>
-                {
-                    var error = context.Features.Get<IExceptionHandlerFeature>();
-                    var ex = error?.Error;
-
-                    await context.Response.WriteAsJsonAsync(new
-                    {
-                        message = ex?.Message,
-                        inner = ex?.InnerException?.Message,
-                        inner2 = ex?.InnerException?.InnerException?.Message
-                    });
-                });
-            });
+            // Uses GlobalExceptionHandler: logs the full error, returns a safe ProblemDetails body.
+            app.UseExceptionHandler();
 
             if (app.Environment.IsDevelopment())
             {
