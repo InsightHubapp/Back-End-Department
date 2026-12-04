@@ -1,6 +1,7 @@
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using InsightHub.Domain.Entities;
+using InsightHub.Domain.Enums;
 using InsightHub.Infrastructure.Services;
 using InsightHub.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -171,11 +172,14 @@ public class CareerQuizService : ICareerQuizService
 
         var topTracks = await CalculateTopTracksAsync(validAnswerMap);
         var graduateSharedVector = CareerQuizDecisionEngine.BuildGraduateSharedVector(validAnswerMap, SharedQuestionIds);
+        var scaleMaxValues = dbQuestions
+            .Where(q => q.Type == QuestionType.Scale && SharedQuestionIds.Contains(q.Id))
+            .ToDictionary(q => q.Id, q => q.MaxValue ?? CareerQuizDecisionEngine.DefaultScaleMax);
         var allTrackResults = new List<TrackAverageMatchViewModel>();
 
         foreach (var track in topTracks)
         {
-            var similarity = await CalculateTrackAverageSimilarityAsync(graduateSharedVector, track.TrackId);
+            var similarity = await CalculateTrackAverageSimilarityAsync(graduateSharedVector, scaleMaxValues, track.TrackId);
             var marketInsights = await GetMarketInsightsAsync(track.TrackId);
 
             var combinedScore = CareerQuizDecisionEngine.ComputeCombinedScore(
@@ -276,7 +280,10 @@ public class CareerQuizService : ICareerQuizService
     /// Returns null when fewer than MarketData:MinResponsesPerTrack employed users in the track
     /// have answered the shared questions (111-120); otherwise the similarity score (0-100).
     /// </summary>
-    private async Task<double?> CalculateTrackAverageSimilarityAsync(Dictionary<int, double> graduateAnswers, int trackId)
+    private async Task<double?> CalculateTrackAverageSimilarityAsync(
+        Dictionary<int, double> graduateAnswers,
+        IReadOnlyDictionary<int, int> scaleMaxValues,
+        int trackId)
     {
         var employedIds = await _db.Users.AsNoTracking()
             .Where(u => u.IsEmployed && u.TrackId == trackId)
@@ -302,7 +309,8 @@ public class CareerQuizService : ICareerQuizService
             SharedQuestionIds,
             MultiChoiceIds,
             graduateAnswers,
-            responses);
+            responses,
+            scaleMaxValues);
     }
 
     private async Task<MarketInsightsViewModel> GetMarketInsightsAsync(int trackId)

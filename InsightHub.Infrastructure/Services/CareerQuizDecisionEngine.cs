@@ -19,6 +19,9 @@ public static class CareerQuizDecisionEngine
         { 120, 1.0 },  // Career Direction
     };
 
+    /// <summary>Scale questions without a MaxValue are treated as 1-5.</summary>
+    public const int DefaultScaleMax = 5;
+
     public static bool HasAllSharedAnswers(IReadOnlyDictionary<int, int> submittedAnswerMap, IReadOnlyCollection<int> sharedQuestionIds)
     {
         return sharedQuestionIds.All(submittedAnswerMap.ContainsKey);
@@ -31,7 +34,7 @@ public static class CareerQuizDecisionEngine
             return "Invalid YesNo";
         }
 
-        if (question.Type == QuestionType.Scale && (value < 1 || value > (question.MaxValue ?? 5)))
+        if (question.Type == QuestionType.Scale && (value < 1 || value > (question.MaxValue ?? DefaultScaleMax)))
         {
             return "Scale out of range";
         }
@@ -50,7 +53,8 @@ public static class CareerQuizDecisionEngine
         IReadOnlyCollection<int> sharedQuestionIds,
         IReadOnlyCollection<int> multiChoiceIds,
         IReadOnlyDictionary<int, double> graduateAnswers,
-        IReadOnlyCollection<SurveyResponse> responses)
+        IReadOnlyCollection<SurveyResponse> responses,
+        IReadOnlyDictionary<int, int>? scaleMaxValues = null)
     {
         var weightedSum = 0.0;
         var totalWeight = 0.0;
@@ -83,7 +87,9 @@ public static class CareerQuizDecisionEngine
             else
             {
                 var average = trackAnswers.Average();
-                var diff = Math.Abs(graduateValue - average) / 4.0;
+                // Normalise by the question's own range (1..max), so a 1-3 question can reach 0% too.
+                var max = scaleMaxValues?.GetValueOrDefault(questionId, DefaultScaleMax) ?? DefaultScaleMax;
+                var diff = Math.Abs(graduateValue - average) / ScaleRange(max);
                 slotSimilarity = 1.0 - Math.Min(diff, 1.0);
             }
 
@@ -96,6 +102,9 @@ public static class CareerQuizDecisionEngine
 
         return Math.Round((weightedSum / totalWeight) * 100, 1);
     }
+
+    /// <summary>Largest possible gap on a 1..max scale. Never below 1, to avoid dividing by zero.</summary>
+    public static double ScaleRange(int maxValue) => Math.Max(maxValue - 1, 1);
 
     private const double AptitudeWeight = 0.4;
     private const double SimilarityWeight = 0.6;

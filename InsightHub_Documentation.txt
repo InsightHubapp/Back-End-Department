@@ -176,7 +176,7 @@ For each recommended track:
 - Build graduate shared vector from submitted answers.
 
 Per-question similarity rule:
-- Scale questions: slot similarity = 1 minus min(abs(graduateValue - trackAverage) / 4, 1).
+- Scale questions: slot similarity = 1 minus min(abs(graduateValue - trackAverage) / (MaxValue - 1), 1). MaxValue is 5 for most questions and 3 for Q112.
 - MultiChoice questions (113, 114, 115): exact-match against most common employed value (1 if equal, 0 if not).
 
 Final similarity score:

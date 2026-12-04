@@ -152,7 +152,7 @@ public static class SeedData
             result.Add(new Question { Id = id, Text = text, Type = QuestionType.Scale, AppliesTo = TargetGroup.Employed, Order = order++, MaxValue = 5, IsCareerQuiz = false });
 
         void AddShared(int id, string text, int max = 5) =>
-            result.Add(new Question { Id = id, Text = text, Type = QuestionType.Scale, AppliesTo = TargetGroup.Both, Order = order++, MaxValue = 5, IsCareerQuiz = false });
+            result.Add(new Question { Id = id, Text = text, Type = QuestionType.Scale, AppliesTo = TargetGroup.Both, Order = order++, MaxValue = max, IsCareerQuiz = false });
 
         void AddQuiz(int id, string text, int trackId) =>
             result.Add(new Question { Id = id, Text = text, Type = QuestionType.YesNo, AppliesTo = TargetGroup.Unemployed, IsCareerQuiz = true, Order = order++, TrackId = trackId });
