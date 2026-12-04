@@ -69,7 +69,8 @@ public class AccountController : ControllerBase
         return Ok("Logged out successfully");
     }
 
-    [DisableRateLimiting]
+    // Rate-limited by the class-level Account policy, so nobody can test thousands of emails per minute.
+    [AllowAnonymous]
     [HttpPost("EmailExistance")]
     public async Task<IActionResult> EmailExistance([FromBody] EmailExistance email)
     {

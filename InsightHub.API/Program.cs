@@ -14,6 +14,8 @@ namespace InsightHub
 {
     public class Program
     {
+        private const string FrontendCorsPolicy = "Frontend";
+
         public static async Task Main(string[] args)
         {
             var builder = WebApplication.CreateBuilder(args);
@@ -61,12 +63,26 @@ namespace InsightHub
                 };
             });
 
+            // CORS only matters for browser clients (e.g. Flutter web). The mobile app is not affected.
+            // Production: only the origins listed in Cors:AllowedOrigins (none listed = no browser cross-origin access).
+            // Development: any localhost origin too, because Flutter web runs on a random localhost port.
+            var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
             builder.Services.AddCors(options =>
             {
-                options.AddPolicy("AllowAll", policy =>
+                options.AddPolicy(FrontendCorsPolicy, policy =>
                 {
-                    policy.AllowAnyOrigin()
-                          .AllowAnyMethod()
+                    if (builder.Environment.IsDevelopment())
+                    {
+                        policy.SetIsOriginAllowed(origin =>
+                            allowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)
+                            || (Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.IsLoopback));
+                    }
+                    else
+                    {
+                        policy.WithOrigins(allowedOrigins);
+                    }
+
+                    policy.AllowAnyMethod()
                           .AllowAnyHeader();
                 });
             });
@@ -137,7 +153,7 @@ namespace InsightHub
          
             app.UseStaticFiles();
             app.UseRouting();
-            app.UseCors("AllowAll");
+            app.UseCors(FrontendCorsPolicy);
 
             app.UseRateLimiter();
             app.UseAuthentication();

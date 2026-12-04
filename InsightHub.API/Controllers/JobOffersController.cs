@@ -1,10 +1,12 @@
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace InsightHub.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/JobsOffers")]
 public class JobOffersController : ControllerBase
 {
