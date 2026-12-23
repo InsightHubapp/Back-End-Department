@@ -3,11 +3,18 @@ using InsightHub.Domain.Entities;
 using InsightHub.Domain.Enums;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace InsightHub.Infrastructure.Persistence;
 
+/// <summary>
+/// Creates employees with random survey answers, for local development only.
+/// Never use it on a real database, because users would see the invented numbers as real.
+/// </summary>
 public static class DummyDataSeeder
 {
+    public const string EnabledConfigKey = "Seeding:MarketData";
+
     private const int TargetUserCount = 2000;
     private const string UserNamePrefix = "market_emp_";
 
@@ -21,6 +28,10 @@ public static class DummyDataSeeder
         "Faculty of Information Systems",
         "Faculty of Science"
     ];
+
+    /// <summary>Off unless the setting is "true", and always off outside Development.</summary>
+    public static bool IsEnabled(bool isDevelopment, IConfiguration configuration) =>
+        isDevelopment && bool.TryParse(configuration[EnabledConfigKey], out var enabled) && enabled;
 
     public static async Task SeedMarketDataAsync(AppDbContext context, UserManager<ApplicationUser> userManager)
     {
@@ -69,7 +80,8 @@ public static class DummyDataSeeder
                 EmailConfirmed = true
             };
 
-            var createResult = await userManager.CreateAsync(user, "Emp@12345");
+            // No password: nobody can log in as a dummy user.
+            var createResult = await userManager.CreateAsync(user);
             if (createResult.Succeeded)
             {
                 createdUsers.Add(user);

@@ -1,47 +1,97 @@
-@InsightHub_HostAddress = http://localhost:5043
+@host = http://localhost:5043
+@email = user@example.com
+@password = Passw0rd
 
-###
-# Test API
-GET {{InsightHub_HostAddress}}/api/test
-Accept: application/json
+# From the answer of verify-otp
+@verificationToken = paste-the-verification-token
+# From the answer of register or login
+@token = paste-the-token
 
-###
-# Register User
-POST {{InsightHub_HostAddress}}/api/users/register
+### 1. Send a code to the email
+POST {{host}}/api/Account/send-otp
+Content-Type: application/json
+
+{ "email": "{{email}}" }
+
+### 2. Check the code
+POST {{host}}/api/Account/verify-otp
+Content-Type: application/json
+
+{ "email": "{{email}}", "otp": "123456" }
+
+### 3. Register
+POST {{host}}/api/Account/register
 Content-Type: application/json
 
 {
-  "firstName": "Nour",
-  "lastName": "Mohamed",
-  "userName": "nour5080",
+  "firstName": "Test",
+  "lastName": "User",
+  "email": "{{email}}",
   "gender": 1,
   "birthDate": "2000-05-10",
-  "collage": "Computer Science",
-  "isgraduated": false,
-  "userJobs": [
-    {
-      "jobId": 1
-    },
-    {
-      "jobId": 2
-    }
-  ],
-  "email": "nour@example.com",
-  "password": "123456",
-  "confirmPassword": "123456"
+  "isEmployed": false,
+  "password": "{{password}}",
+  "confirmPassword": "{{password}}",
+  "verificationToken": "{{verificationToken}}"
 }
 
-###
-# Get All Users
-GET {{InsightHub_HostAddress}}/api/users
-Accept: application/json
+### Sign in
+POST {{host}}/api/Account/login
+Content-Type: application/json
 
-###
-# Get User By Id
-GET {{InsightHub_HostAddress}}/api/users/1
-Accept: application/json
+{ "email": "{{email}}", "password": "{{password}}" }
 
-###
-# Delete User
-DELETE {{InsightHub_HostAddress}}/api/users/1
-Accept: application/json
+### Profile
+GET {{host}}/api/Account/profile
+Authorization: Bearer {{token}}
+
+### Update the profile. Fields that are not sent stay unchanged.
+PUT {{host}}/api/Account/UpdateProfile
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "isEmployed": true, "trackName": "Backend Dev", "yearsExperience": 3 }
+
+### Which assessment comes next
+GET {{host}}/api/UserSubmission/EmploymentStatus
+Authorization: Bearer {{token}}
+
+### Survey questions, for employees
+GET {{host}}/api/Survey/questions
+Authorization: Bearer {{token}}
+
+### Career quiz questions, for everybody else
+GET {{host}}/api/CareerQuiz/questions
+Authorization: Bearer {{token}}
+
+### Interview questions
+POST {{host}}/api/InterviewQuiz/Questions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "trackName": "Backend Dev" }
+
+### Jobs
+POST {{host}}/api/JobsOffers?page=1&pageSize=15
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+[{ "categoryName": "Backend Dev" }]
+
+### News
+POST {{host}}/api/News?page=1&pageSize=15
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+[{ "categoryName": "Backend Dev" }]
+
+### Home dashboard. Needs the analytics service.
+GET {{host}}/api/AnalysisProxy/home
+Authorization: Bearer {{token}}
+
+### Explore dashboard. Needs the analytics service.
+POST {{host}}/api/AnalysisProxy/explore
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "filters": { "salary_avg": { ">=": 1000, "<=": 5000 } } }

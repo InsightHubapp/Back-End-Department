@@ -9,23 +9,27 @@ InsightHub serves two distinct user groups:
 - Unemployed graduates: users who need a data-driven recommendation for the best-fit career path.
 
 1.3 What Makes It Different from Generic Career Tests
-The platform does not rely only on personality-style scoring. It compares graduate answers against aggregated responses from employed users in each track (same-track market data), then returns similarity scores and market insights. This creates recommendations tied to real professionals, not abstract templates.
+The quiz asks about concrete activities, choices and work style, and explains every recommendation with the person's own answers. Survey answers of employed users in the track are shown next to it, but do not change the order.
 
 1.4 The Two Core Flows
 InsightHub runs two main flows:
 - Survey flow (employed users): employed users answer assessment questions that become market reference data.
-- Career Quiz + Matching flow (unemployed users): graduates answer shared + quiz questions, receive top tracks, similarity scores, and market insights.
+- Career Quiz + Matching flow (unemployed users): graduates answer 45 quiz questions and receive up to three tracks with reasons, and market insights.
 
 
 Section 2 — User Guide
 
 2.1 Registration and Required Fields
-Registration endpoint: POST /api/Account/register
+Registration has three steps:
+1. POST /api/Account/send-otp sends a code to the email.
+2. POST /api/Account/verify-otp checks the code and returns a verificationToken.
+3. POST /api/Account/register creates the account.
 
 Required fields from the request model:
 - FirstName
 - LastName
 - Email
+- VerificationToken (from step 2, for the same email)
 - Gender
 - Password
 - ConfirmPassword
@@ -50,24 +54,23 @@ Business rule enforced in AccountService:
 One-time behavior:
 - GET /api/Survey/questions returns "You have already completed the assessment." after completion.
 
-2.3 Unemployed Graduate Assessment Flow (Q111–160)
+2.3 Unemployed Graduate Assessment Flow (Q201–245)
 1. Login and get JWT.
 2. Request questions via GET /api/CareerQuiz/questions.
 3. Submit answers via POST /api/CareerQuiz/full-match.
-4. The matching pipeline computes top tracks, similarity scores, and market insights.
+4. The API ranks the tracks and returns up to three of them.
 
-Validation details in the current backend:
-- Shared questions 111–120 are required.
-- Career quiz validation currently enforces question IDs 121–145 as required in the controller.
-- Career scoring logic itself is built over seeded quiz questions 121–160.
+Validation: every question from 201 to 245 must be answered exactly once, with a value of one of its options.
 
 2.4 What the Graduate Gets Back
 The full-match response returns:
-- Top 3 recommended tracks.
+- Message, and Clarity: Clear, Moderate or Close.
+- Up to 3 recommended tracks. The list is empty when the person liked none of them.
 - For each track: TrackId, TrackName, Description, RequiredSkills, Score, MaxScore, Percentage.
-- TrackSimilarityScore for that track.
-- SimilarityMessage.
-- MarketInsights including employee count, behavioral averages, technical/soft-skill averages, salary/work-life indicators, company environment trends, and experience averages.
+- CombinedScore, which decides the order.
+- TrackSimilarityScore: how well the work style fits.
+- Reasons, WatchOut, and SimilarityMessage (the reasons as one text).
+- MarketInsights, for information only. They are empty when fewer than 5 employees of the track answered the survey.
 
 2.5 Retrieving Saved Results
 Stored result endpoint: GET /api/CareerQuiz/result
@@ -78,7 +81,7 @@ Behavior:
 
 2.6 What Happens on a Second Submission Attempt
 - Employed flow: question retrieval is blocked after completion by HasCompletedAssessment check in SurveyService.GetQuestionsAsync.
-- Unemployed flow: HasCompletedAssessment is set to true, but full-match currently still accepts re-submission and overwrites stored quiz result (upsert behavior).
+- Unemployed flow: HasCompletedAssessment is set to true, but full-match accepts a new submission, which replaces the stored answers and result.
 
 
 Section 3 — System Design & Architecture
@@ -101,7 +104,7 @@ Database provider: SQL Server via AppDbContext and EF Core migrations.
 Application tables:
 - Tracks: master list of career tracks.
 - CategoryLabels: labels attached to tracks for market/job/news filtering.
-- Questions: all assessment questions (101–160) with type, audience, order, and optional TrackId.
+- Questions: all assessment questions (101–120 and 201–245, and 121–160 of the old quiz in older databases) with type, audience, order, and optional TrackId.
 - QuestionOptions: options for multi-choice questions (notably Q113/Q114/Q115).
 - SurveyResponses: per-user answers (unique by UserId + QuestionId).
 - QuizResults: saved career-quiz result header per user.
@@ -124,28 +127,21 @@ Identity tables (ASP.NET Identity):
 - Identity: ASP.NET Identity with ApplicationUser.
 - Token auth: JWT Bearer.
 - JWT claim set includes NameIdentifier and user profile claims.
-- Protected endpoints use [Authorize] (for example survey, career quiz, profile, and submission status endpoints).
+- Protected endpoints use [Authorize] (for example survey, career quiz, news, jobs, profile, and submission status endpoints).
 
 3.5 Rate Limiting
-Configured policies (fixed window, 10 requests per minute, queue limit 0, partition by user ID or client IP):
-- CareerQuizPolicy: applied to CareerQuizController and SurveyController.
-- AccountPolicy: applied to AccountController and UserSubmission controller.
-
-Rate-limiting exceptions in AccountController:
-- POST /api/Account/logout
-- POST /api/Account/EmailExistance
-- DELETE /api/Account/DeleteAccount
+- Register, login, OTP and password reset: 10 requests per minute per IP, shared between them.
+- Email existence check: 10 requests per minute per IP.
+- Other account endpoints, survey and career quiz: 10 requests per minute per user.
+- Jobs and news: 60 requests per minute per IP. A page has at most 50 items.
 
 3.6 Question Structure
 Question ranges:
-- 101–110: Behavioral (employed users, scale-based).
-- 111–120: Shared insights (both groups; mix of Scale and MultiChoice).
-- 121–160: Career Quiz (unemployed users, Yes/No mapped as 1/0).
-
-Question types used in assessment flow:
-- Scale
-- YesNo
-- MultiChoice
+- 101–120: Survey (employed users; mix of Scale and MultiChoice).
+- 201–227: Interests (three activities per track).
+- 228–233: Situations (a choice between the activities of three tracks).
+- 234–245: Work style (a statement and its opposite for each of six traits).
+- 121–160: The old quiz. No longer asked.
 
 3.7 Track Table (9 Tracks with IDs and Category Labels)
 - ID 2: Backend — IT Jobs
@@ -161,27 +157,16 @@ Question types used in assessment flow:
 
 Section 4 — Implementation Overview
 
-4.1 Career Quiz Scoring Algorithm (Top 3 Tracks)
-The service groups all IsCareerQuiz questions by TrackId, then computes per track:
-- Score: number of answers where AnswerValue = 1 (Yes).
-- MaxScore: total quiz questions for that track.
-- Percentage: Score divided by MaxScore, multiplied by 100, rounded to one decimal.
+4.1 Career Quiz Scoring Algorithm
+CareerQuizCatalog holds the questions and what they mean. CareerQuizScorer combines three parts:
+- Interests, 60%: the average of a track compared with the person's own average.
+- Situations, 25%: how often the track was chosen.
+- Work style, 15%: how close the traits are to what the track needs.
 
-Tracks are sorted by Percentage descending, and the top 3 are returned.
+4.2 Which Tracks Are Recommended
+Up to three tracks are returned, ordered by CombinedScore. A track is left out when its activities were disliked, or when they were neither liked nor above the person's average.
 
-4.2 Similarity Algorithm
-For each recommended track:
-- Collect employed users in that track.
-- Pull their shared-question responses (111–120).
-- Build graduate shared vector from submitted answers.
-
-Per-question similarity rule:
-- Scale questions: slot similarity = 1 minus min(abs(graduateValue - trackAverage) / 4, 1).
-- MultiChoice questions (113, 114, 115): exact-match against most common employed value (1 if equal, 0 if not).
-
-Final similarity score:
-- Mean of per-question slot similarity values multiplied by 100.
-- Rounded to one decimal.
+The questions, the weights and the traits of each track are a first estimate and have not been tested on real people.
 
 4.3 Market Insights Aggregation
 Market insights are computed from employed users in the same track and include:
@@ -206,29 +191,13 @@ Current usage:
 - Used by SurveyService.GetQuestionsAsync to block repeated question retrieval.
 - Exposed through GET /api/UserSubmission/EmploymentStatus for client-side flow control.
 
-4.5 SaveQuizResultAsync Upsert Logic
-When saving graduate match results:
-1. Load existing QuizResult for the user (including child QuizResultTracks).
-2. If it exists, delete it.
-3. Insert a new QuizResult row with a new CreatedAt.
-4. Insert fresh QuizResultTrack rows for the new top tracks and their insight snapshot.
-
-Because QuizResult -> QuizResultTracks is configured with cascade delete, deleting the old parent removes old child track rows automatically.
+4.5 Storing the Quiz Result
+The answers and one QuizResult per user are stored together. A new submission replaces both.
 
 4.6 SeedData Behavior
-Startup calls SeedData.InitializeAsync from Program.cs.
+Startup calls SeedData.InitializeAsync from Program.cs. It adds tracks (IDs 2–10), category labels, questions and options that are missing.
 
-InitializeAsync seeds:
-- Tracks (IDs 2–10)
-- Category labels linked in seed definitions
-- Questions 101–160 (inserted only if missing)
+DummyDataSeeder adds 2,000 invented employees with random survey answers. It runs only in Development and only when Seeding:MarketData is true. It is off by default. Never use it on a database with real users.
 
-The same SeedData class also contains SeedEmployeeResponsesAsync, which seeds:
-- Synthetic employed responses for Q101–120
-- Question options for Q113/Q114/Q115:
-  Remote/Office/Hybrid, Startup/Mid-size/Corporate, Technical/Managerial/Balanced
-
-4.7 Question Randomization
-Career quiz question retrieval is handled by GET /api/CareerQuiz/questions and currently applies random ordering with Guid-based shuffle to the full 111–160 set per request.
-
-Conceptually, 111–120 are the shared insight block and 121–160 are the career quiz block; in the current implementation, both blocks are shuffled together by the backend.
+4.7 Question Order
+The three parts come in a fixed order: interests, situations, work style. The questions inside a part are shuffled.

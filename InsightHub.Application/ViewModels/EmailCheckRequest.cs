@@ -2,10 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace InsightHub.Application.ViewModels
 {
-    public class FelteredTracks
+    public class EmailCheckRequest
     {
         [Required]
-        public string CategoryName { get; set; } = string.Empty;
+        [EmailAddress]
+        public string Email { get; set; } = string.Empty;
     }
 }
-

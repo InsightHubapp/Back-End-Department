@@ -1,10 +1,7 @@
+using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
-using InsightHub.Domain.Entities;
-using InsightHub.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using System.Net.Mime;
 using System.Security.Claims;
@@ -20,21 +17,23 @@ public class AnalysisProxyController : ControllerBase
 {
     private readonly HttpClient _httpClient;
     private readonly string _daBaseUrl;
-    private readonly UserManager<ApplicationUser> _userManager;
-    private readonly AppDbContext _dbContext;
+    private readonly IUserSubmissionService _userSubmissionService;
+    private readonly ILogger<AnalysisProxyController> _logger;
 
- 
+    // The mobile app gives up after 10 seconds, so answer before that.
+    private static readonly TimeSpan AnalyticsTimeout = TimeSpan.FromSeconds(8);
 
     public AnalysisProxyController(
-        AppDbContext dbContext,
-        UserManager<ApplicationUser> userManager,
-        IHttpClientFactory httpClientFactoryy,
-        IOptions<DataAnalysisSettings> settings)
+        IUserSubmissionService userSubmissionService,
+        IHttpClientFactory httpClientFactory,
+        IOptions<DataAnalysisSettings> settings,
+        ILogger<AnalysisProxyController> logger)
     {
-        _httpClient = httpClientFactoryy.CreateClient();
+        _httpClient = httpClientFactory.CreateClient();
+        _httpClient.Timeout = AnalyticsTimeout;
+        _logger = logger;
         _daBaseUrl = settings.Value.BaseUrl;
-        _userManager = userManager;
-        _dbContext = dbContext;
+        _userSubmissionService = userSubmissionService;
     }
 
     [Authorize]
@@ -45,31 +44,15 @@ public class AnalysisProxyController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
 
-        var user = await _dbContext.Users
-            .Include(u => u.Track)
-            .FirstOrDefaultAsync(u => u.Id == userId);
+        var filters = new Dictionary<string, List<string>>();
+        var trackName = await _userSubmissionService.GetTrackNameAsync(userId);
+        if (trackName != null)
+            filters["field_label"] = [ToAnalyticsLabel(trackName)];
 
-        if (user == null)
-            return Unauthorized();
-
-        var requestBody = new
-        {
-            filters = user.Track?.Name != null
-         ? new Dictionary<string, List<string>>
-         {
-             ["field_label"] = new List<string> { user.Track.Name }
-         }
-         : new Dictionary<string, List<string>>(),
-           
-        };
+        var requestBody = new { filters };
 
         var json = JsonSerializer.Serialize(requestBody);
-        var content = new StringContent(json, Encoding.UTF8, MediaTypeNames.Application.Json);
-
-        var response = await _httpClient.PostAsync($"{_daBaseUrl}/api/home", content);
-        var responseData = await response.Content.ReadAsStringAsync();
-
-        return Content(responseData, "application/json");
+        return await ForwardAsync("home", json);
     }
 
 
@@ -89,7 +72,10 @@ public class AnalysisProxyController : ControllerBase
             var max = requestBody.Filters.SalaryAvg.Max ?? 0;
 
             if (min < 0 || max < 0)
-                return BadRequest(new { Message = "Salary values must be positive." });
+                return BadRequest(new { message = "Salary values must be positive." });
+
+            if (requestBody.Filters.SalaryAvg.Max != null && min > max)
+                return BadRequest(new { message = "The minimum salary cannot be higher than the maximum." });
 
             if (min == 0 && max == 0)
                 requestBody.Filters.SalaryAvg = null;
@@ -100,10 +86,54 @@ public class AnalysisProxyController : ControllerBase
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         });
 
-        var content = new StringContent(json, Encoding.UTF8, MediaTypeNames.Application.Json);
-        var response = await _httpClient.PostAsync($"{_daBaseUrl}/api/explore", content);
-        var responseData = await response.Content.ReadAsStringAsync();
+        return await ForwardAsync("explore", json);
+    }
 
-        return Content(responseData, "application/json");
+    /// <summary>The analytics data uses another spelling for this one track.</summary>
+    private static string ToAnalyticsLabel(string trackName) =>
+        trackName == "QA/Testing" ? "Q/A Testing" : trackName;
+
+    private async Task<IActionResult> ForwardAsync(string page, string json)
+    {
+        var content = new StringContent(json, Encoding.UTF8, MediaTypeNames.Application.Json);
+
+        try
+        {
+            using var response = await _httpClient.PostAsync($"{_daBaseUrl}/api/{page}", content, HttpContext.RequestAborted);
+            var responseData = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted);
+
+            if (response.IsSuccessStatusCode && IsSuccessPayload(responseData))
+                return Content(responseData, "application/json");
+
+            _logger.LogError("Analytics {Page} failed with status {StatusCode}", page, (int)response.StatusCode);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(ex, "Analytics {Page} could not be reached", page);
+        }
+        catch (TaskCanceledException ex) when (!HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Analytics {Page} timed out", page);
+            return StatusCode(StatusCodes.Status504GatewayTimeout, new { message = "The analytics service took too long to respond. Please try again later." });
+        }
+
+        return StatusCode(StatusCodes.Status502BadGateway, new { message = "The analytics service is not available right now. Please try again later." });
+    }
+
+    /// <summary>The analytics service reports its own failures as HTTP 200 with "status": "error".</summary>
+    private static bool IsSuccessPayload(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("status", out var status)
+                && status.ValueKind == JsonValueKind.String
+                && status.GetString() == "success";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }

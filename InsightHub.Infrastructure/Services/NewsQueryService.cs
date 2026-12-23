@@ -14,12 +14,14 @@ public class NewsQueryService : INewsQuery
         _context = context;
     }
 
-    public async Task<PagedResult<ArticalesVM>> GetArticlesAsync(
+    public async Task<PagedResult<ArticleViewModel>> GetArticlesAsync(
         IReadOnlyCollection<string> categories,
         int page,
         int pageSize,
         CancellationToken cancellationToken)
     {
+        (page, pageSize) = Paging.Clamp(page, pageSize);
+
         IQueryable<Domain.Entities.NewsArticle> query = _context.NewsArticles.AsNoTracking();
 
         var normalized = categories
@@ -35,9 +37,10 @@ public class NewsQueryService : INewsQuery
 
         var articles = await query
             .OrderByDescending(a => a.PublishedAt)
+            .ThenByDescending(a => a.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(a => new ArticalesVM
+            .Select(a => new ArticleViewModel
             {
                 Title = a.Title,
                 SourceName = a.SourceName,
@@ -47,7 +50,7 @@ public class NewsQueryService : INewsQuery
             })
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<ArticalesVM>
+        return new PagedResult<ArticleViewModel>
         {
             TotalCount = totalCount,
             Page = page,

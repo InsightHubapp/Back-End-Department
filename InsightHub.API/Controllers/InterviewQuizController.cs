@@ -1,3 +1,4 @@
+using InsightHub.Application;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using Microsoft.AspNetCore.Authorization;
@@ -36,12 +37,18 @@ public class InterviewQuizController : ControllerBase
     [HttpPost("Submit")]
     public async Task<IActionResult> SubmitAnswers([FromBody] SubmitAnswersVM submission)
     {
-        if (submission?.Answers == null || submission.Answers.Count == 0)
+        if (submission.Answers.Count == 0 || submission.Answers.Any(a => a == null))
         {
             return BadRequest(new { message = "No answers provided." });
         }
 
-        var result = await _interviewQuizService.SubmitAnswersAsync(submission, HttpContext.RequestAborted);
-        return Ok(result);
+        try
+        {
+            return Ok(await _interviewQuizService.SubmitAnswersAsync(submission, HttpContext.RequestAborted));
+        }
+        catch (RequestRejectedException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 }

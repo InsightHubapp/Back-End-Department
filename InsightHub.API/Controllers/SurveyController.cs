@@ -1,3 +1,4 @@
+using InsightHub.Application;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using Microsoft.AspNetCore.Authorization;
@@ -40,7 +41,7 @@ public class SurveyController : ControllerBase
         {
             return Unauthorized();
         }
-        catch (InvalidOperationException ex)
+        catch (RequestRejectedException ex)
         {
             return BadRequest(new { message = ex.Message });
         }
@@ -49,9 +50,6 @@ public class SurveyController : ControllerBase
     [HttpPost("submit")]
     public async Task<IActionResult> Submit([FromBody] SubmitSurveyViewModel model)
     {
-        if (!ModelState.IsValid)
-            return BadRequest(ModelState);
-
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();

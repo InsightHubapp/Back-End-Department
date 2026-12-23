@@ -1,5 +1,6 @@
 using InsightHub.Application.Interfaces;
 using Microsoft.Extensions.Configuration;
+using System.Net;
 
 namespace InsightHub.Infrastructure.Services;
 
@@ -14,42 +15,55 @@ public class AdzunaService : IAdzunaService
         _config = config;
     }
 
+    /// <summary>Temporary errors are tried again. Throws when there is still no answer.</summary>
     public async Task<string> GetJobs(string what, int page)
     {
         var appId = _config["Adzuna:AppId"];
         var appKey = _config["Adzuna:AppKey"];
-        var url = $"https://api.adzuna.com/v1/api/jobs/gb/search/{page}?app_id={appId}&app_key={appKey}&what={what}&results_per_page=50";
+        if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(appKey))
+            throw new InvalidOperationException("The Adzuna keys are missing.");
 
-        int maxRetries = 3;
-        int delaySeconds = 5;
+        var url = $"https://api.adzuna.com/v1/api/jobs/gb/search/{page}?app_id={appId}&app_key={appKey}&what={Uri.EscapeDataString(what)}&results_per_page=50";
 
-        for (int attempt = 1; attempt <= maxRetries; attempt++)
+        const int maxAttempts = 3;
+        var delay = TimeSpan.FromSeconds(5);
+
+        for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var response = await _httpClient.GetAsync(url);
+                using var response = await _httpClient.GetAsync(url);
+
+                // A sync sends dozens of requests in a row, so it can reach a limit per minute.
+                if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt < maxAttempts)
+                {
+                    await Task.Delay(GetRetryDelay(response));
+                    continue;
+                }
+
                 response.EnsureSuccessStatusCode();
 
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 return System.Text.Encoding.UTF8.GetString(bytes);
             }
-            catch (HttpRequestException ex) when (
-                ex.Message.Contains("503") ||
-                ex.Message.Contains("502") ||
-                ex.Message.Contains("429"))
+            catch (Exception ex) when (attempt < maxAttempts && IsTemporary(ex))
             {
-                if (attempt == maxRetries)
-                {
-                    Console.WriteLine($"[AdzunaService] API failed after {maxRetries} attempts: {ex.Message}");
-                    return string.Empty;
-                }
-
-                Console.WriteLine($"[AdzunaService] Attempt {attempt}/{maxRetries} failed. Retrying in {delaySeconds}s...");
-                await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-                delaySeconds *= 2;
+                await Task.Delay(delay);
+                delay *= 2;
             }
         }
-
-        return string.Empty;
     }
+
+    private static TimeSpan GetRetryDelay(HttpResponseMessage response)
+    {
+        var delay = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1);
+        return delay < TimeSpan.FromMinutes(2) ? delay : TimeSpan.FromMinutes(2);
+    }
+
+    // A TaskCanceledException here is the HttpClient timeout. No status code means that the connection failed.
+    private static bool IsTemporary(Exception ex) =>
+        ex is TaskCanceledException
+        || ex is HttpRequestException http
+            && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+                || (int)http.StatusCode >= 500);
 }

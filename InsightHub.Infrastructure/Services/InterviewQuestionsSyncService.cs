@@ -1,9 +1,11 @@
+using Hangfire;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using InsightHub.Domain.Entities;
 using InsightHub.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 
 namespace InsightHub.Infrastructure.Services;
@@ -13,6 +15,7 @@ public class InterviewQuestionsSyncService : IInterviewQuestionsSyncService
     private readonly HttpClient _httpClient;
     private readonly AppDbContext _dbContext;
     private readonly IConfiguration _config;
+    private readonly ILogger<InterviewQuestionsSyncService> _logger;
 
     private static readonly Dictionary<string, string[]> TrackTags = new()
     {
@@ -115,18 +118,20 @@ public class InterviewQuestionsSyncService : IInterviewQuestionsSyncService
     public InterviewQuestionsSyncService(
         HttpClient httpClient,
         AppDbContext dbContext,
-        IConfiguration config)
+        IConfiguration config,
+        ILogger<InterviewQuestionsSyncService> logger)
     {
         _httpClient = httpClient;
         _dbContext = dbContext;
         _config = config;
+        _logger = logger;
     }
 
     public async Task<List<InterviewQuestionsVM>> GetQuestionsFromApi(string[] tags, string difficulty, int offset = 0)
     {
         var apiKey = _config["QuizAPI:api_key"]?.Trim();
         if (string.IsNullOrWhiteSpace(apiKey))
-            throw new Exception("QuizAPI key is missing.");
+            throw new InvalidOperationException("The QuizAPI key is missing.");
 
         var tagsParam = string.Join(",", tags);
 
@@ -140,14 +145,12 @@ public class InterviewQuestionsSyncService : IInterviewQuestionsSyncService
 
         var response = await _httpClient.SendAsync(request);
 
-        var json = await response.Content.ReadAsStringAsync();
-
-        if (!response.IsSuccessStatusCode)
-        {
-            Console.WriteLine($"QuizAPI Error: {response.StatusCode}");
-            Console.WriteLine(json);
+        // A page after the last one may be reported as not found instead of empty.
+        if (offset > 0 && response.StatusCode == System.Net.HttpStatusCode.NotFound)
             return new List<InterviewQuestionsVM>();
-        }
+
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync();
 
         var result = JsonSerializer.Deserialize<QuizApiResponse>(json,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
@@ -177,31 +180,47 @@ public class InterviewQuestionsSyncService : IInterviewQuestionsSyncService
         };
     }
 
+    [DisableConcurrentExecution(timeoutInSeconds: 60)]
+    [AutomaticRetry(Attempts = 2, DelaysInSeconds = new[] { 900, 3600 })]
     public async Task FetchAndStoreQuestions()
     {
         var existingQuestions = await _dbContext.Set<InterviewQuestion>()
             .Select(q => new { q.ExternalId, q.Question })
             .ToListAsync();
 
-        var existingExternalIds = new HashSet<string>(existingQuestions.Select(q => q.ExternalId));
+        var existingExternalIds = new HashSet<string>(existingQuestions.Select(q => q.ExternalId), StringComparer.OrdinalIgnoreCase);
         var existingTexts = new HashSet<string>(existingQuestions.Select(q => q.Question));
 
         int inserted = 0;
+        var failures = new SyncFailures();
 
         foreach (var (track, tags) in TrackTags)
         {
             foreach (var (difficulty, pages) in DifficultyConfig)
             {
+                if (failures.ShouldStop)
+                    break;
+
                 for (int page = 0; page < pages; page++)
                 {
                     int offset = page * 50;
 
-                    var questions = await GetQuestionsFromApi(tags, difficulty, offset);
-
-                    Console.WriteLine($"[{track}] {difficulty} offset={offset} => {questions.Count}");
-
-                    if (questions == null || questions.Count == 0)
+                    List<InterviewQuestionsVM> questions;
+                    try
+                    {
+                        questions = await GetQuestionsFromApi(tags, difficulty, offset);
+                        failures.Succeeded();
+                    }
+                    catch (Exception ex)
+                    {
+                        failures.Add($"{track} {difficulty} offset {offset}", ex);
                         break;
+                    }
+
+                    if (questions.Count == 0)
+                        break;
+
+                    var newQuestions = new List<InterviewQuestion>();
 
                     foreach (var q in questions)
                     {
@@ -210,18 +229,19 @@ public class InterviewQuestionsSyncService : IInterviewQuestionsSyncService
                         if (existingExternalIds.Contains(q.Id) || existingTexts.Contains(q.Text))
                             continue;
 
-                        var entity = MapToEntity(q, track);
-                        _dbContext.Set<InterviewQuestion>().Add(entity);
+                        newQuestions.Add(MapToEntity(q, track));
 
                         existingExternalIds.Add(q.Id);
                         existingTexts.Add(q.Text);
                         inserted++;
                     }
+
+                    await _dbContext.AddSkippingDuplicatesAsync(newQuestions);
                 }
             }
         }
 
-        await _dbContext.SaveChangesAsync();
-        Console.WriteLine($"✅ Sync completed. Inserted: {inserted}");
+        _logger.LogInformation("Interview question sync: {New} new questions", inserted);
+        failures.ThrowIfAny();
     }
 }

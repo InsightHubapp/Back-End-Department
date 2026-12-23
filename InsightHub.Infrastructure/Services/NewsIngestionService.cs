@@ -1,8 +1,10 @@
+using Hangfire;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using InsightHub.Domain.Entities;
 using InsightHub.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace InsightHub.Infrastructure.Services;
 
@@ -10,6 +12,7 @@ public class NewsIngestionService : INewsIngestionService
 {
     private readonly INewsService _newsService;
     private readonly AppDbContext _db;
+    private readonly ILogger<NewsIngestionService> _logger;
 
     private static readonly string[] SpamKeywords =
     {
@@ -140,65 +143,75 @@ public class NewsIngestionService : INewsIngestionService
     ),
     };
 
-    public NewsIngestionService(INewsService newsService, AppDbContext db)
+    public NewsIngestionService(INewsService newsService, AppDbContext db, ILogger<NewsIngestionService> logger)
     {
         _newsService = newsService;
         _db = db;
+        _logger = logger;
     }
 
+    [DisableConcurrentExecution(timeoutInSeconds: 60)]
+    [AutomaticRetry(Attempts = 2, DelaysInSeconds = new[] { 900, 3600 })]
     public async Task<int> IngestAsync()
     {
         var allArticles = new List<(NewsResponseVM Article, string Track)>();
 
+        var failures = new SyncFailures();
+
         foreach (var (track, config) in TrackConfig)
         {
+            if (failures.ShouldStop)
+                break;
+
             foreach (var query in config.Queries)
             {
                 for (int page = 1; page <= 3; page++)
                 {
-                    var result = await _newsService.GetRawNewsAsync(query, config.Keywords, page);
-                    Console.WriteLine($"[{track}] page={page} '{query}' => {result.Count} articles");
-
-                  if (result.Count == 0) break;
+                    List<NewsResponseVM> result;
+                    try
+                    {
+                        result = await _newsService.GetRawNewsAsync(query, config.Keywords, page);
+                        failures.Succeeded();
+                    }
+                    catch (Exception ex)
+                    {
+                        failures.Add($"{track} page {page}", ex);
+                        break;
+                    }
 
                     foreach (var article in result)
                         allArticles.Add((article, track));
+
+                    // A page that is not full is the last one, and the free plan has few requests a day.
+                    if (result.Count < NewsService.PageSize) break;
                 }
             }
         }
 
-        var unique = allArticles
-            .GroupBy(x => x.Article.Url)
-            .Select(g => g.First())
-            .ToList();
-
-        Console.WriteLine($"Total unique: {unique.Count}");
-
-        var filtered = unique
+        // An article can come up for several tracks. It goes to the first one that it really fits.
+        var filtered = allArticles
             .Where(x => IsValidArticle(x.Article, x.Track))
             .ToList();
 
-        Console.WriteLine($"After strict filter: {filtered.Count}");
-
+        // The database compares URLs without case too.
         var existingUrls = await _db.NewsArticles
             .Select(x => x.Url)
-            .ToListAsync();
+            .ToHashSetAsync(StringComparer.OrdinalIgnoreCase);
 
-        int inserted = 0;
+        var newArticles = new List<NewsArticle>();
         foreach (var (article, track) in filtered)
         {
             var entity = NewsMapper.ToDomain(article, track);
-            if (!existingUrls.Contains(entity.Url))
-            {
-                _db.NewsArticles.Add(entity);
-                existingUrls.Add(entity.Url);
-                inserted++;
-            }
+            if (existingUrls.Add(entity.Url))
+                newArticles.Add(entity);
         }
 
-        await _db.SaveChangesAsync();
-        Console.WriteLine($"✅ News Ingestion Done. Inserted: {inserted} articles.");
-        return inserted;
+        await _db.AddSkippingDuplicatesAsync(newArticles);
+        _logger.LogInformation("News sync: {Fetched} articles fetched, {Suitable} suitable, {New} new",
+            allArticles.Count, filtered.Count, newArticles.Count);
+
+        failures.ThrowIfAny();
+        return newArticles.Count;
     }
 
     private bool IsValidArticle(NewsResponseVM a, string track)
@@ -206,17 +219,17 @@ public class NewsIngestionService : INewsIngestionService
         if (string.IsNullOrEmpty(a.Title) ||
             string.IsNullOrEmpty(a.Description) ||
             string.IsNullOrEmpty(a.Content) ||
-            string.IsNullOrEmpty(a.Url) ||
+            string.IsNullOrEmpty(a.Url) || a.Url.Length > NewsArticle.MaxUrlLength ||
             string.IsNullOrEmpty(a.UrlToImage))
             return false;
 
-        var text = (a.Title + " " + a.Description).ToLower();
+        var text = a.Title + " " + a.Description;
 
-        if (SpamKeywords.Any(k => text.Contains(k)))
+        if (SpamKeywords.Any(k => TextMatch.ContainsWord(text, k)))
             return false;
 
         var trackKeywords = TrackConfig[track].Keywords;
-        if (!trackKeywords.Any(k => text.Contains(k)))
+        if (!trackKeywords.Any(k => TextMatch.ContainsWord(text, k)))
             return false;
 
         if (a.Title.Length < 20 || a.Title.Length > 200)

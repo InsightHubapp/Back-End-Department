@@ -14,12 +14,14 @@ public class JobOffersQueryService : IJobOffersQuery
         _context = context;
     }
 
-    public async Task<PagedResult<FelteredJobs>> GetRelatedJobsAsync(
+    public async Task<PagedResult<JobOfferViewModel>> GetRelatedJobsAsync(
         IReadOnlyCollection<string> categories,
         int page,
         int pageSize,
         CancellationToken cancellationToken)
     {
+        (page, pageSize) = Paging.Clamp(page, pageSize);
+
         var normalized = categories
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -34,9 +36,10 @@ public class JobOffersQueryService : IJobOffersQuery
 
         var data = await query
             .OrderByDescending(x => x.CreatedDate)
+            .ThenByDescending(x => x.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(x => new FelteredJobs
+            .Select(x => new JobOfferViewModel
             {
                 Title = x.Title,
                 CompanyName = x.CompanyName,
@@ -47,7 +50,7 @@ public class JobOffersQueryService : IJobOffersQuery
             })
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<FelteredJobs>
+        return new PagedResult<JobOfferViewModel>
         {
             TotalCount = totalCount,
             Page = page,

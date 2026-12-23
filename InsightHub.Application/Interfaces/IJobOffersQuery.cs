@@ -4,5 +4,5 @@ namespace InsightHub.Application.Interfaces;
 
 public interface IJobOffersQuery
 {
-    Task<PagedResult<FelteredJobs>> GetRelatedJobsAsync(IReadOnlyCollection<string> categories, int page, int pageSize, CancellationToken cancellationToken);
+    Task<PagedResult<JobOfferViewModel>> GetRelatedJobsAsync(IReadOnlyCollection<string> categories, int page, int pageSize, CancellationToken cancellationToken);
 }

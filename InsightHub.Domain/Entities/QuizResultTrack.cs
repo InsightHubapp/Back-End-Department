@@ -11,6 +11,8 @@ namespace InsightHub.Domain.Entities
         public string Description { get; set; } = string.Empty;
         public string RequiredSkills { get; set; } = string.Empty;
         public string SimilarityMessage { get; set; } = string.Empty;
+        public List<string> Reasons { get; set; } = [];
+        public string WatchOut { get; set; } = string.Empty;
         public string MostCommonEnvironment { get; set; } = string.Empty;
         public string MostCommonCompanySize { get; set; } = string.Empty;
 

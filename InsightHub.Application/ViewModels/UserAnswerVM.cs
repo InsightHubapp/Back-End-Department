@@ -13,7 +13,9 @@ public class UserAnswerVM
 
 public class QuizResultVM
 {
+    /// <summary>How many answers are correct, out of <see cref="Total"/>.</summary>
     public int Result { get; set; }
+    public int Total { get; set; }
     public List<CorrectAnswerVM> CorrectAnswers { get; set; } = new();
 }
 

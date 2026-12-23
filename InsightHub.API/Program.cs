@@ -1,12 +1,18 @@
 using Hangfire;
 using InsightHub.Application.Interfaces;
+using InsightHub.Domain.Entities;
 using InsightHub.Infrastructure;
 using InsightHub.Infrastructure.Persistence;
+using InsightHub.Infrastructure.Services;
+using InsightHub.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
+using System.Net;
+using System.Security.Claims;
 using System.Text;
 
 namespace InsightHub
@@ -26,11 +32,19 @@ namespace InsightHub
                 options.Password.RequireNonAlphanumeric = false;
                 options.Password.RequireUppercase = true;
                 options.Password.RequireLowercase = true;
+                // The user name is the email, and these characters are allowed in an email too.
+                options.User.AllowedUserNameCharacters += "!#$%&'*/=?^`{|}~";
+                options.Lockout.MaxFailedAccessAttempts = 5;
+                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
             })
             .AddEntityFrameworkStores<AppDbContext>()
             .AddDefaultTokenProviders();
 
-            builder.Services.AddControllers();
+            builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
+            {
+                options.InvalidModelStateResponseFactory = ApiErrors.FromModelState;
+                options.SuppressMapClientErrors = true;
+            });
 
             var jwtKey = builder.Configuration["Jwt:Key"];
             if (string.IsNullOrWhiteSpace(jwtKey))
@@ -55,19 +69,53 @@ namespace InsightHub
                     IssuerSigningKey = new SymmetricSecurityKey(
                         Encoding.UTF8.GetBytes(jwtKey))
                 };
+
+                // Logout, a password change and account deletion must end tokens that have not expired yet.
+                options.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = async context =>
+                    {
+                        var userId = context.Principal!.FindFirstValue(ClaimTypes.NameIdentifier);
+                        var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                        var securityStamp = await db.Users
+                            .Where(u => u.Id == userId)
+                            .Select(u => u.SecurityStamp)
+                            .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
+
+                        if (securityStamp == null
+                            || context.Principal!.FindFirstValue(TokenStamp.ClaimType) != TokenStamp.Hash(securityStamp))
+                        {
+                            context.Fail("This session has ended.");
+                        }
+                    }
+                };
             });
 
             builder.Services.AddCors(options =>
             {
-                options.AddPolicy("AllowAll", policy =>
+                // Only browsers need this. The mobile app does not.
+                options.AddDefaultPolicy(policy =>
                 {
-                    policy.AllowAnyOrigin()
-                          .AllowAnyMethod()
-                          .AllowAnyHeader();
+                    policy.AllowAnyMethod().AllowAnyHeader();
+                    if (builder.Environment.IsDevelopment())
+                        policy.AllowAnyOrigin();
+                    else
+                        policy.WithOrigins(builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? []);
                 });
             });
 
             builder.Services.AddRateLimiter(RateLimitPolicies.Register);
+
+            // A proxy on this machine (such as ngrok) is trusted by default. Add the IP of any other proxy to
+            // "TrustedProxies", otherwise all users behind it share one rate limit.
+            builder.Services.Configure<ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+                foreach (var proxy in builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? [])
+                {
+                    options.KnownProxies.Add(IPAddress.Parse(proxy));
+                }
+            });
 
             builder.Services.AddMemoryCache();
 
@@ -105,68 +153,122 @@ namespace InsightHub
 
             var app = builder.Build();
 
+            // After Build() so that "dotnet ef" commands do not need a real key.
+            if (Encoding.UTF8.GetByteCount(jwtKey) < 32
+                || jwtKey.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "Jwt:Key is a placeholder or shorter than 32 bytes. Set a long random secret before starting the API.");
+            }
+
             using (var scope = app.Services.CreateScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
                 SeedData.InitializeAsync(db).GetAwaiter().GetResult();
-                await DummyDataSeeder.SeedMarketDataAsync(db, userManager);
+
+                if (DummyDataSeeder.IsEnabled(app.Environment.IsDevelopment(), app.Configuration))
+                {
+                    app.Logger.LogWarning("{Setting} is on: invented employees are added to this database.", DummyDataSeeder.EnabledConfigKey);
+                    await DummyDataSeeder.SeedMarketDataAsync(db, userManager);
+                }
             }
+
+            app.UseForwardedHeaders();
 
             app.UseExceptionHandler(errorApp =>
             {
                 errorApp.Run(async context =>
                 {
-                    var error = context.Features.Get<IExceptionHandlerFeature>();
-                    var ex = error?.Error;
+                    // UseExceptionHandler has already logged the exception itself.
+                    var traceId = context.TraceIdentifier;
+                    app.Logger.LogError("The unhandled exception above has trace id {TraceId}", traceId);
 
                     await context.Response.WriteAsJsonAsync(new
                     {
-                        message = ex?.Message,
-                        inner = ex?.InnerException?.Message,
-                        inner2 = ex?.InnerException?.InnerException?.Message
+                        message = "An internal error occurred.",
+                        traceId
                     });
                 });
             });
+
+            app.UseStatusCodePages(context => ApiErrors.WriteMissingBodyAsync(context.HttpContext));
+
+            if (!app.Environment.IsDevelopment())
+            {
+                // The redirect only works when the API knows its HTTPS port (ASPNETCORE_HTTPS_PORTS or HTTPS_PORT).
+                app.UseHsts();
+                app.UseHttpsRedirection();
+            }
 
             if (app.Environment.IsDevelopment())
             {
                 app.UseSwagger();
                 app.UseSwaggerUI();
+                app.UseHangfireDashboard(options: new DashboardOptions
+                {
+                    Authorization = new[] { new DirectLocalDashboardFilter() }
+                });
             }
          
             app.UseStaticFiles();
             app.UseRouting();
-            app.UseCors("AllowAll");
+            app.UseCors();
 
-            app.UseRateLimiter();
             app.UseAuthentication();
+            app.UseRateLimiter();
             app.UseAuthorization();
 
             app.MapControllers();
 
-            app.UseHangfireDashboard();
             using (var scope = app.Services.CreateScope())
             {
                 var recurringJobManager = app.Services.GetRequiredService<IRecurringJobManager>();
 
-                recurringJobManager.AddOrUpdate<IJobsSyncService>(
+                // By class and not by interface, because Hangfire reads the attributes of the registered method.
+
+                recurringJobManager.AddOrUpdate<JobsSyncService>(
                     "job-sync",
                     job => job.RunJobSyncPublic(),
                     Cron.Daily(1)
                 );
 
-                recurringJobManager.AddOrUpdate<INewsIngestionService>(
+                recurringJobManager.AddOrUpdate<NewsIngestionService>(
                     "news-ingest",
                     job => job.IngestAsync(),
                     Cron.HourInterval(12)
                 );
 
-                recurringJobManager.AddOrUpdate<IInterviewQuestionsSyncService>(
+                recurringJobManager.AddOrUpdate<InterviewQuestionsSyncService>(
                     "interview-questions-sync",
                     job => job.FetchAndStoreQuestions(),
                     Cron.Weekly(DayOfWeek.Saturday, 0)
                 );
+
+                // A new database would otherwise stay empty until the first scheduled time, up to a week later.
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var firstSyncs = new (string JobId, Func<Task<bool>> HasData)[]
+                {
+                    ("job-sync", () => db.JobOffers.AnyAsync()),
+                    ("news-ingest", () => db.NewsArticles.AnyAsync()),
+                    ("interview-questions-sync", () => db.InterviewQuestions.AnyAsync())
+                };
+
+                foreach (var (jobId, hasData) in firstSyncs)
+                {
+                    try
+                    {
+                        if (!await hasData())
+                        {
+                            recurringJobManager.Trigger(jobId);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // For example when the migrations have not been applied yet. The rest of the API still works.
+                        app.Logger.LogWarning(ex, "Could not check whether {JobId} needs a first sync", jobId);
+                    }
+                }
             }
 
             app.Run();

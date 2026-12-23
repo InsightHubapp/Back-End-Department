@@ -32,20 +32,4 @@ namespace InsightHub.Application.ViewModels
         public string Text { get; set; } = string.Empty;
         public int NumericValue { get; set; }
     }
-
-    public class MatchResultViewModel
-    {
-        public string MatchedUserName { get; set; } = string.Empty;
-        public List<string> Jobs { get; set; } = new();
-        public int TotalYearsExperience { get; set; }
-        public double SimilarityScore { get; set; }
-        public List<MatchedAnswerViewModel> EmployedAnswers { get; set; } = new();
-    }
-
-    public class MatchedAnswerViewModel
-    {
-        public string Question { get; set; } = string.Empty;
-        public int Answer { get; set; }
-        public string AnswerText { get; set; } = string.Empty; 
-    }
 }
