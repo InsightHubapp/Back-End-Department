@@ -17,6 +17,7 @@ public static class DependencyInjection
             options.UseSqlServer(configuration.GetConnectionString("DefaultConnection")));
 
         services.AddScoped<IAccountService, AccountService>();
+        services.AddSingleton<IEmailSender, SmtpEmailSender>();
         services.AddScoped<ICareerQuizService, CareerQuizService>();
         services.AddScoped<IInterviewQuizService, InterviewQuizService>();
         services.AddScoped<IJobsSyncService, JobsSyncService>();

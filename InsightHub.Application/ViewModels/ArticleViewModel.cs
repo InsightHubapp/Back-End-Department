@@ -1,6 +1,6 @@
 namespace InsightHub.Application.ViewModels
 {
-    public class ArticalesVM
+    public class ArticleViewModel
     {
         public string Title { get; set; } = string.Empty;
         public string SourceName { get; set; } = string.Empty;

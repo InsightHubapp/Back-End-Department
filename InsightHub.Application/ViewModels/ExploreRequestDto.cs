@@ -1,10 +1,11 @@
 using System.Text.Json.Serialization;
 
+namespace InsightHub.Application.ViewModels;
+
 public class ExploreRequestDto
 {
     [JsonPropertyName("filters")]
     public ExploreFilters Filters { get; set; } = new();
-
 }
 
 public class ExploreFilters

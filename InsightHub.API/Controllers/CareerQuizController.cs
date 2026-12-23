@@ -1,3 +1,4 @@
+using InsightHub.Application;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using Microsoft.AspNetCore.Authorization;
@@ -21,52 +22,23 @@ public class CareerQuizController : ControllerBase
     }
 
     [HttpGet("questions")]
-    public async Task<IActionResult> GetQuestions()
+    public IActionResult GetQuestions()
     {
-        var questions = await _careerQuizService.GetQuestionsAsync();
-        return Ok(questions);
+        return Ok(_careerQuizService.GetQuestions());
     }
 
     [HttpPost("full-match")]
     public async Task<IActionResult> FullMatch([FromBody] SubmitFullMatchViewModel model)
     {
-        if (!ModelState.IsValid)
-        {
-            return BadRequest(ModelState);
-        }
-
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(userId))
         {
             return Unauthorized();
         }
 
-        var duplicateIds = model.Answers
-            .GroupBy(a => a.QuestionId)
-            .Where(g => g.Count() > 1)
-            .Select(g => g.Key)
-            .OrderBy(id => id)
-            .ToList();
-
-        if (duplicateIds.Count > 0)
+        if (model.Answers.Any(a => a == null))
         {
-            return BadRequest(new
-            {
-                message = "Each question can only be answered once.",
-                duplicateQuestionIds = duplicateIds
-            });
-        }
-
-        var missing = await _careerQuizService.GetMissingQuestionsAsync(model.Answers.Select(a => a.QuestionId));
-
-        if (missing.HasMissing)
-        {
-            return BadRequest(new
-            {
-                message = "Cannot process full-match. Some questions are missing.",
-                missingSharedInsights = missing.MissingSharedInsights,
-                missingCareerQuiz = missing.MissingCareerQuiz
-            });
+            return BadRequest(new { message = "One or more answers are empty." });
         }
 
         try
@@ -74,11 +46,10 @@ public class CareerQuizController : ControllerBase
             var results = await _careerQuizService.GetMatchResultAsync(userId, model);
             return Ok(results);
         }
-        catch (InvalidOperationException ex)
+        catch (RequestRejectedException ex)
         {
             return BadRequest(new { message = ex.Message });
         }
-        // Any other exception is handled by GlobalExceptionHandler (logged + safe 500 response).
     }
 
     [HttpGet("result")]

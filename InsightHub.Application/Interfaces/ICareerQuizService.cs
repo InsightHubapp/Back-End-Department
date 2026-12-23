@@ -4,8 +4,7 @@ namespace InsightHub.Application.Interfaces;
 
 public interface ICareerQuizService
 {
-    Task<List<CareerQuizQuestionViewModel>> GetQuestionsAsync();
-    Task<UnifiedFullMatchResultViewModel> GetMatchResultAsync(string userId, SubmitFullMatchViewModel model);
+    List<CareerQuizQuestionViewModel> GetQuestions();
+    Task<CareerQuizStoredResultViewModel> GetMatchResultAsync(string userId, SubmitFullMatchViewModel model);
     Task<CareerQuizStoredResultViewModel?> GetStoredResultAsync(string userId);
-    Task<FullMatchMissingQuestionsViewModel> GetMissingQuestionsAsync(IEnumerable<int> submittedQuestionIds);
 }

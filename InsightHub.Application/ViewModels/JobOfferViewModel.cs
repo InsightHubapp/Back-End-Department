@@ -1,6 +1,6 @@
 namespace InsightHub.Application.ViewModels
 {
-    public class FelteredJobs
+    public class JobOfferViewModel
     {
         public string Title { get; set; } = string.Empty;
         public string CompanyName { get; set; } = string.Empty;

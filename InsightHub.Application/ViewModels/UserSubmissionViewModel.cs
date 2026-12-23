@@ -1,7 +1,7 @@
 ﻿namespace InsightHub.Application.ViewModels;
 
 
-public class UserSubmissionVeiwModel
+public class UserSubmissionViewModel
 {
     public bool IsEmployed { get; set; }
     public bool HasCompletedAssessment { get; set; } = false;

@@ -1,7 +1,4 @@
-﻿using InsightHub;
-using InsightHub.Application.Interfaces;
-using InsightHub.Application.ViewModels;
-using InsightHub.Infrastructure.Services;
+﻿using InsightHub.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -12,11 +9,11 @@ namespace InsightHub.API.Controllers;
 [ApiController]
 [Route("api/[controller]")]
 [EnableRateLimiting(RateLimitPolicies.Account)]
-public class UserSubmission : ControllerBase
+public class UserSubmissionController : ControllerBase
 {
     private readonly IUserSubmissionService _userSubmissionService;
     
-    public UserSubmission(IUserSubmissionService userSubmissionService)
+    public UserSubmissionController(IUserSubmissionService userSubmissionService)
     {
         _userSubmissionService = userSubmissionService;
     }
@@ -34,7 +31,7 @@ public class UserSubmission : ControllerBase
         var profile = await _userSubmissionService.UserSubmissionAsync(userId);
         if (profile == null)
         {
-            return NotFound();
+            return NotFound(new { message = "User not found" });
         }
 
         return Ok(profile);

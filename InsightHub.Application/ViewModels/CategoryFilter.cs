@@ -2,10 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace InsightHub.Application.ViewModels
 {
-    public class EmailExistance
+    public class CategoryFilter
     {
         [Required]
-        [EmailAddress]
-        public string Email { get; set; } = string.Empty;
+        public string CategoryName { get; set; } = string.Empty;
     }
 }
+

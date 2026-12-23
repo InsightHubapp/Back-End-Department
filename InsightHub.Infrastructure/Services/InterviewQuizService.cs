@@ -1,3 +1,4 @@
+using InsightHub.Application;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using InsightHub.Domain.Entities;
@@ -8,28 +9,16 @@ namespace InsightHub.Infrastructure.Services;
 
 public class InterviewQuizService : IInterviewQuizService
 {
-    private readonly IInterviewQuestionsSyncService _interviewQuestionsSyncService;
     private readonly AppDbContext _dbContext;
 
-    public InterviewQuizService(
-        IInterviewQuestionsSyncService interviewQuestionsSyncService,
-        AppDbContext dbContext)
+    public InterviewQuizService(AppDbContext dbContext)
     {
-        _interviewQuestionsSyncService = interviewQuestionsSyncService;
         _dbContext = dbContext;
     }
 
     public async Task<IReadOnlyList<InterviewQVM>> GetByTrackAsync(string trackName, CancellationToken cancellationToken)
     {
-        var questions = await QueryByTrackAsync(trackName, cancellationToken);
-
-        if (questions.Count == 0)
-        {
-            await _interviewQuestionsSyncService.FetchAndStoreQuestions();
-            questions = await QueryByTrackAsync(trackName, cancellationToken);
-        }
-
-        return questions;
+        return await QueryByTrackAsync(trackName, cancellationToken);
     }
 
     public async Task<QuizResultVM> SubmitAnswersAsync(SubmitAnswersVM submission, CancellationToken cancellationToken)
@@ -41,6 +30,11 @@ public class InterviewQuizService : IInterviewQuizService
             .Include(q => q.Answers)
             .Where(q => questionIds.Contains(q.Id))
             .ToListAsync(cancellationToken);
+
+        if (questions.Count != submission.Answers.Count)
+        {
+            throw new RequestRejectedException("Every question must exist and be answered only once.");
+        }
 
         var score = 0;
         var correctAnswers = new List<CorrectAnswerVM>();
@@ -76,6 +70,7 @@ public class InterviewQuizService : IInterviewQuizService
         return new QuizResultVM
         {
             Result = score,
+            Total = correctAnswers.Count,
             CorrectAnswers = correctAnswers
         };
     }
@@ -85,7 +80,7 @@ public class InterviewQuizService : IInterviewQuizService
         return await _dbContext.Set<InterviewQuestion>()
             .AsNoTracking()
             .Include(q => q.Answers)
-            .Where(q => q.Category == trackName)
+            .Where(q => q.Category == trackName && q.Answers.Any(a => a.IsCorrect))
             .OrderBy(q => Guid.NewGuid())
             .Take(20)
             .Select(q => new InterviewQVM
@@ -94,15 +89,13 @@ public class InterviewQuizService : IInterviewQuizService
                 Question = q.Question,
                 Type = q.Type ?? string.Empty,
                 Difficulty = q.Difficulty ?? string.Empty,
-                Explanation = q.Explanation,
                 Answers = q.Answers
                     .OrderBy(a => a.Number)
                     .Select(a => new InterviewQoptionVM
                     {
                         Id = a.Id,
                         Option = a.Option,
-                        Number = a.Number,
-                        IsCorrect = a.IsCorrect
+                        Number = a.Number
                     })
                     .ToList()
             })

@@ -1,3 +1,4 @@
+using InsightHub.Application;
 using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using InsightHub.Domain.Entities;
@@ -9,6 +10,8 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
+using System.Runtime.CompilerServices;
+using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,43 +24,60 @@ public class AccountService : IAccountService
     private readonly IConfiguration _configuration;
     private readonly IMemoryCache _cache;
     private const string OtpPrefix = "otp_";
-    private const string FailedAttemptsPrefix = "fail_";
     private const int OtpLifetimeMinutes = 5;
-    private const int MaxFailedAttempts = 5;
+    private const int MaxFailedAttemptsPerIp = 5;
+    private const int MaxFailedAttemptsPerCode = 20;
+    private const string OtpRequestsPrefix = "otp_requests_";
+    private const int MaxOtpRequests = 3;
+    private const int OtpRequestWindowMinutes = 15;
+    private const string VerifiedEmailPrefix = "verified_";
+    private const int VerifiedEmailLifetimeMinutes = 30;
+    private static readonly object OtpRequestsLock = new();
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly AppDbContext _db;
-    public AccountService(
+    private readonly IEmailSender _emailSender;
 
+    public AccountService(
         IMemoryCache cache,
         UserManager<ApplicationUser> userManager,
         IConfiguration configuration,
         IHttpContextAccessor httpContextAccessor,
-        AppDbContext db)
+        AppDbContext db,
+        IEmailSender emailSender)
     {
         _cache = cache;
         _userManager = userManager;
         _configuration = configuration;
         _httpContextAccessor = httpContextAccessor;
         _db = db;
+        _emailSender = emailSender;
     }
 
     public async Task<AuthResponseViewModel> RegisterAsync(RegisterViewModel model)
     {
+        var verifiedKey = GetVerifiedEmailKey(model.Email, model.VerificationToken);
+
         var existingEmail = await _userManager.FindByEmailAsync(model.Email);
         if (existingEmail != null)
         {
-            throw new InvalidOperationException("Email already exists");
+            throw new RequestRejectedException("Email already exists");
         }
 
         if (model.IsEmployed && !model.TrackId.HasValue)
         {
-            throw new InvalidOperationException("TrackId is required for employed users.");
+            throw new RequestRejectedException("TrackId is required for employed users.");
+        }
+
+        if (model.IsEmployed && !await _db.Tracks.AnyAsync(t => t.Id == model.TrackId))
+        {
+            throw new RequestRejectedException("The selected track does not exist.");
         }
 
         var user = new ApplicationUser
         {
             Email = model.Email,
             UserName = model.Email,
+            EmailConfirmed = true,
             FirstName = model.FirstName,
             LastName = model.LastName,
             Gender = model.Gender,
@@ -72,8 +92,10 @@ public class AccountService : IAccountService
         if (!result.Succeeded)
         {
             var errors = string.Join("; ", result.Errors.Select(e => e.Description));
-            throw new InvalidOperationException(errors);
+            throw new RequestRejectedException(errors);
         }
+
+        _cache.Remove(verifiedKey);
 
         return CreateAuthResponse(user, "User registered successfully");
     }
@@ -83,23 +105,105 @@ public class AccountService : IAccountService
         var user = await _userManager.FindByEmailAsync(model.Email)
             ?? await _userManager.FindByNameAsync(model.Email);
 
-        if (user == null)
+        // One message for every case, so it does not reveal which emails are registered or locked.
+        if (user == null || !await CheckPasswordWithLockoutAsync(user, model.Password))
         {
-            throw new UnauthorizedAccessException("Invalid username or password");
-        }
-
-        var isValidPassword = await _userManager.CheckPasswordAsync(user, model.Password);
-        if (!isValidPassword)
-        {
-            throw new UnauthorizedAccessException("Invalid username or password");
+            throw new UnauthorizedAccessException(
+                "Invalid email or password. After several failed attempts, please wait 5 minutes before trying again.");
         }
 
         return CreateAuthResponse(user, string.Empty);
     }
 
-    public Task LogoutAsync()
+    public async Task LogoutAsync(string userId)
     {
-        return Task.CompletedTask;
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user != null)
+            await _userManager.UpdateSecurityStampAsync(user);
+    }
+
+    public async Task<AuthResponseViewModel> ChangePasswordAsync(string userId, ChangePasswordViewModel model)
+    {
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null || !await CheckPasswordWithLockoutAsync(user, model.CurrentPassword))
+            throw new RequestRejectedException(WrongPasswordMessage);
+
+        // Also changes the security stamp, so the caller needs the new token returned here.
+        ThrowIfFailed(await _userManager.ChangePasswordAsync(user, model.CurrentPassword, model.NewPassword));
+
+        return CreateAuthResponse(user, "Password changed successfully");
+    }
+
+    public async Task ResetPasswordAsync(ResetPasswordViewModel model)
+    {
+        var verifiedKey = GetVerifiedEmailKey(model.Email, model.VerificationToken);
+
+        // The caller has proved that the email is theirs, so it is safe to say that it has no account.
+        var user = await _userManager.FindByEmailAsync(model.Email)
+            ?? throw new RequestRejectedException("There is no account with this email.");
+
+        var resetToken = await _userManager.GeneratePasswordResetTokenAsync(user);
+        ThrowIfFailed(await _userManager.ResetPasswordAsync(user, resetToken, model.NewPassword));
+        _cache.Remove(verifiedKey);
+
+        await _userManager.SetLockoutEndDateAsync(user, null);
+        await _userManager.ResetAccessFailedCountAsync(user);
+    }
+
+    private const string WrongPasswordMessage =
+        "The password is not correct. After several failed attempts, please wait 5 minutes before trying again.";
+
+    // Users share these locks by hash, so the number of locks stays fixed.
+    private static readonly SemaphoreSlim[] PasswordCheckLocks =
+        Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    /// <summary>
+    /// Checks one password at a time per user. Otherwise a burst of parallel guesses would all be checked
+    /// before the first failure is counted. This works within one server process.
+    /// </summary>
+    private async Task<bool> CheckPasswordWithLockoutAsync(ApplicationUser user, string password)
+    {
+        var userLock = PasswordCheckLocks[(uint)user.Id.GetHashCode() % PasswordCheckLocks.Length];
+        await userLock.WaitAsync();
+        try
+        {
+            // The failure count may have changed while waiting.
+            await _db.Entry(user).ReloadAsync();
+            if (await _userManager.IsLockedOutAsync(user))
+                return false;
+
+            if (!await _userManager.CheckPasswordAsync(user, password))
+            {
+                await _userManager.AccessFailedAsync(user);
+                return false;
+            }
+
+            await _userManager.ResetAccessFailedCountAsync(user);
+            return true;
+        }
+        finally
+        {
+            userLock.Release();
+        }
+    }
+
+    private static void ThrowIfFailed(IdentityResult result)
+    {
+        if (!result.Succeeded)
+            throw new RequestRejectedException(string.Join(" ", result.Errors.Select(e => e.Description)));
+    }
+
+    /// <summary>Returns the cache key of a token from verify-otp, or throws if it does not belong to this email.</summary>
+    private string GetVerifiedEmailKey(string email, string verificationToken)
+    {
+        var key = VerifiedEmailPrefix + verificationToken;
+        if (!_cache.TryGetValue(key, out string? verifiedEmail)
+            || !string.Equals(verifiedEmail, email, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new RequestRejectedException("Email is not verified. Please request a new code.");
+        }
+
+        return key;
     }
 
     public async Task<bool> EmailExistsAsync(string email)
@@ -108,13 +212,29 @@ public class AccountService : IAccountService
         return user != null;
     }
 
-    public async Task<(bool Success, UserProfileViewModel? Profile, IEnumerable<string>? Errors)> UpdateProfileAsync(string userId, UserProfileViewModel profile)
+    public async Task<(bool Success, UserProfileViewModel? Profile, IEnumerable<string>? Errors)> UpdateProfileAsync(string userId, UpdateProfileViewModel profile)
     {
-        var user = await _userManager.Users
-            .Include(u => u.Track)
-            .FirstOrDefaultAsync(u => u.Id == userId);
+        // The lock makes a survey or quiz that is submitted at the same time wait for the new track, or the other way round.
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var user = await _db.LockUserAsync(userId);
         if (user == null)
             return (false, null, null);
+
+        // Checked before anything changes, so a refused update leaves the profile as it was.
+        var isEmployed = profile.IsEmployed ?? user.IsEmployed;
+        var trackId = isEmployed ? user.TrackId : null;
+        if (isEmployed && !string.IsNullOrWhiteSpace(profile.TrackName))
+        {
+            trackId = await _db.Tracks
+                .Where(t => t.Name == profile.TrackName)
+                .Select(t => (int?)t.Id)
+                .FirstOrDefaultAsync();
+            if (trackId == null)
+                return (false, null, ["The selected track does not exist."]);
+        }
+
+        if (isEmployed && trackId == null)
+            return (false, null, ["Please choose your track."]);
 
         user.FirstName = profile.FirstName ?? user.FirstName;
         user.LastName = profile.LastName ?? user.LastName;
@@ -123,49 +243,27 @@ public class AccountService : IAccountService
         user.Collage = profile.Collage ?? user.Collage;
         user.YearsExperience = profile.YearsExperience ?? user.YearsExperience;
 
-        if (profile.IsEmployed.HasValue && profile.IsEmployed != user.IsEmployed)
+        // The survey is about the job in one track, and the quiz is for people without a job. After a change the old
+        // answers would count as market data of the wrong track, so the user starts again.
+        if (isEmployed != user.IsEmployed || (isEmployed && trackId != user.TrackId))
         {
-            user.IsEmployed = profile.IsEmployed.Value;
             user.HasCompletedAssessment = false;
+            await _db.SurveyResponses.Where(r => r.UserId == userId).ExecuteDeleteAsync();
+            await _db.QuizResults.Where(r => r.UserId == userId).ExecuteDeleteAsync();
         }
 
-        if (user.IsEmployed == false)
-        {
-            user.TrackId = null;
-        }
-        else if (profile.TrackName != null)
-        {
-            var track = await _db.Tracks
-                .FirstOrDefaultAsync(t => t.Name == profile.TrackName);
-            if (track != null)
-                user.TrackId = track.Id;
-        }
+        user.IsEmployed = isEmployed;
+        user.TrackId = trackId;
 
         var result = await _userManager.UpdateAsync(user);
         if (!result.Succeeded)
             return (false, null, result.Errors.Select(e => e.Description));
 
-        var updatedUser = await _userManager.Users
-            .Include(u => u.Track)
-            .FirstOrDefaultAsync(u => u.Id == userId);
-
-        var viewModel = new UserProfileViewModel
-        {
-            Email = updatedUser!.Email!,
-            FirstName = updatedUser.FirstName,
-            LastName = updatedUser.LastName,
-            Gender = updatedUser.Gender,
-            BirthDate = updatedUser.BirthDate,
-            Collage = updatedUser.Collage,
-            IsEmployed = updatedUser.IsEmployed,
-            YearsExperience = updatedUser.YearsExperience,
-            TrackName = updatedUser.Track?.Name ?? "No Track Assigned"
-        };
-
-        return (true, viewModel, null);
+        await transaction.CommitAsync();
+        return (true, await GetProfileAsync(userId), null);
     }
 
-    public async Task<(bool Success, bool NotFound, bool Unauthorized, IEnumerable<string>? Errors)> DeleteAccountAsync(string? userId)
+    public async Task<(bool Success, bool NotFound, bool Unauthorized, IEnumerable<string>? Errors)> DeleteAccountAsync(string? userId, string password)
     {
         if (userId == null)
             return (false, false, true, null);
@@ -173,6 +271,9 @@ public class AccountService : IAccountService
         var user = await _userManager.FindByIdAsync(userId);
         if (user == null)
             return (false, true, false, null);
+
+        if (!await CheckPasswordWithLockoutAsync(user, password))
+            throw new RequestRejectedException(WrongPasswordMessage);
 
         var result = await _userManager.DeleteAsync(user);
         if (!result.Succeeded)
@@ -208,51 +309,103 @@ public class AccountService : IAccountService
 
     public async Task<(bool Success, string? Error)> RequestOtpAsync(string email)
     {
-        if (await IsRateLimitedAsync(email))
+        if (IsOtpRequestLimited(email))
             return (false, "Too many requests. Please wait before requesting a new OTP.");
 
         var otp = GenerateRawOtp();
         var hashed = HashOtp(otp);
-        _cache.Set(OtpPrefix + email, hashed,
+        _cache.Set(OtpKey(email), new OtpEntry(hashed),
             new MemoryCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(OtpLifetimeMinutes),
                 Priority = CacheItemPriority.High
             });
 
-        await SendOtpEmailAsync(email, otp);
+        try
+        {
+            await SendOtpEmailAsync(email, otp);
+        }
+        catch (EmailNotSentException)
+        {
+            // The user got nothing, so the attempt does not count.
+            ReturnOtpRequest(email);
+            throw;
+        }
+
         return (true, null);
     }
 
-    public bool VerifyOtp(string email, string otp)
+    public string? VerifyOtp(string email, string otp)
     {
-        var failKey = FailedAttemptsPrefix + email;
+        if (!_cache.TryGetValue(OtpKey(email), out OtpEntry? entry))
+            return null;
 
-        if (_cache.TryGetValue(failKey, out int failures) && failures >= MaxFailedAttempts)
-            return false;
+        var ip = _httpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString() ?? string.Empty;
+        var matches = CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(HashOtp(otp)),
+            Encoding.UTF8.GetBytes(entry!.Hash));
 
-        if (_cache.TryGetValue(OtpPrefix + email, out string? storedHash))
+        lock (entry)
         {
-            var inputHash = HashOtp(otp);
-            var match = CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(inputHash),
-                Encoding.UTF8.GetBytes(storedHash!));
+            var failuresFromIp = entry.FailuresByIp.GetValueOrDefault(ip);
+            if (failuresFromIp >= MaxFailedAttemptsPerIp || entry.Failures >= MaxFailedAttemptsPerCode)
+                return null;
 
-            if (match)
+            if (!matches)
             {
-                _cache.Remove(OtpPrefix + email);
-                _cache.Remove(failKey);
-                return true;
+                entry.FailuresByIp[ip] = failuresFromIp + 1;
+                entry.Failures++;
+                return null;
             }
+
+            // A request that already holds this entry must not use the same code again.
+            entry.Failures = MaxFailedAttemptsPerCode;
         }
 
-        _cache.Set(failKey, (failures + 1), TimeSpan.FromMinutes(OtpLifetimeMinutes));
-        return false;
+        _cache.Remove(OtpKey(email));
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        _cache.Set(VerifiedEmailPrefix + token, email, TimeSpan.FromMinutes(VerifiedEmailLifetimeMinutes));
+        return token;
     }
 
-    private Task<bool> IsRateLimitedAsync(string email)
+    private static string OtpKey(string email) => OtpPrefix + email.ToUpperInvariant();
+
+    /// <summary>A sent code and its wrong guesses. A new code is a new entry, so it starts from zero.</summary>
+    private sealed class OtpEntry(string hash)
     {
-        return Task.FromResult(false);
+        public string Hash { get; } = hash;
+        public int Failures { get; set; }
+        public Dictionary<string, int> FailuresByIp { get; } = new();
+    }
+
+    private bool IsOtpRequestLimited(string email)
+    {
+        var key = OtpRequestsPrefix + email.ToUpperInvariant();
+
+        lock (OtpRequestsLock)
+        {
+            var requests = _cache.GetOrCreate(key, entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(OtpRequestWindowMinutes);
+                return new StrongBox<int>();
+            })!;
+
+            if (requests.Value >= MaxOtpRequests)
+                return true;
+
+            requests.Value++;
+            return false;
+        }
+    }
+
+    private void ReturnOtpRequest(string email)
+    {
+        lock (OtpRequestsLock)
+        {
+            if (_cache.TryGetValue(OtpRequestsPrefix + email.ToUpperInvariant(), out StrongBox<int>? requests))
+                requests!.Value--;
+        }
     }
 
     private string GenerateRawOtp()
@@ -271,9 +424,6 @@ public class AccountService : IAccountService
 
     private async Task SendOtpEmailAsync(string toEmail, string otp)
     {
-        var fromEmail = _configuration["VerifierEmail:Email"];
-        var appPassword = _configuration["VerifierEmail:AppPassword"];
-
         var digits = string.Join("", otp.Select(d =>
             $"<td style='width:48px;height:56px;background:#EFF6FF;border:1.5px solid #DBEAFE;" +
             $"border-radius:10px;text-align:center;vertical-align:middle;" +
@@ -309,7 +459,7 @@ public class AccountService : IAccountService
                        <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;"/>
 
                        <p style="font-size:15px;color:#111827;margin:0 0 8px;">
-                         Hello, <strong>{toEmail}</strong>
+                         Hello, <strong>{WebUtility.HtmlEncode(toEmail)}</strong>
                        </p>
                        <p style="font-size:14px;color:#6B7280;line-height:1.6;margin:0 0 28px;">
                          Use the code below to verify your email address.<br/>
@@ -367,21 +517,7 @@ public class AccountService : IAccountService
              </html>
              """;
 
-
-        var message = new System.Net.Mail.MailMessage();
-        message.From = new System.Net.Mail.MailAddress(fromEmail!, "InsightHub");
-        message.To.Add(toEmail);
-        message.Body = htmlBody;
-        message.Subject = "Your InsightHub Verification Code";
-        message.IsBodyHtml = true;
-
-        using var smtp = new System.Net.Mail.SmtpClient("smtp.gmail.com", 587)
-        {
-            Credentials = new System.Net.NetworkCredential(fromEmail, appPassword),
-            EnableSsl = true
-        };
-
-        await smtp.SendMailAsync(message);
+        await _emailSender.SendAsync(toEmail, "Your InsightHub Verification Code", htmlBody);
     }
 
 
@@ -394,7 +530,8 @@ public class AccountService : IAccountService
             new(ClaimTypes.Name, user.UserName ?? user.Email ?? string.Empty),
             new(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty),
             new("FirstName", user.FirstName),
-            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new(TokenStamp.ClaimType, TokenStamp.Hash(user.SecurityStamp ?? string.Empty))
         };
 
         var keyText = _configuration["Jwt:Key"];

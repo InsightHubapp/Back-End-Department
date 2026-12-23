@@ -8,12 +8,11 @@ using Microsoft.Extensions.Configuration;
 namespace InsightHub.Infrastructure.Persistence;
 
 /// <summary>
-/// Creates fake employed users (synthetic "market data") for local development only.
-/// Never run this against a real database: the numbers are random and would be shown to users as real.
+/// Creates employees with random survey answers, for local development only.
+/// Never use it on a real database, because users would see the invented numbers as real.
 /// </summary>
 public static class DummyDataSeeder
 {
-    /// <summary>Config key that must be "true" (and the environment must be Development) for seeding to run.</summary>
     public const string EnabledConfigKey = "Seeding:MarketData";
 
     private const int TargetUserCount = 2000;
@@ -30,18 +29,9 @@ public static class DummyDataSeeder
         "Faculty of Science"
     ];
 
-    /// <summary>
-    /// Seeding runs only when BOTH are true: the app runs in Development, and Seeding:MarketData is "true".
-    /// The flag is off by default, so a missing setting never seeds.
-    /// </summary>
-    public static bool IsEnabled(bool isDevelopment, IConfiguration configuration)
-    {
-        ArgumentNullException.ThrowIfNull(configuration);
-
-        if (!isDevelopment) return false;
-
-        return bool.TryParse(configuration[EnabledConfigKey], out var enabled) && enabled;
-    }
+    /// <summary>Off unless the setting is "true", and always off outside Development.</summary>
+    public static bool IsEnabled(bool isDevelopment, IConfiguration configuration) =>
+        isDevelopment && bool.TryParse(configuration[EnabledConfigKey], out var enabled) && enabled;
 
     public static async Task SeedMarketDataAsync(AppDbContext context, UserManager<ApplicationUser> userManager)
     {
@@ -90,7 +80,8 @@ public static class DummyDataSeeder
                 EmailConfirmed = true
             };
 
-            var createResult = await userManager.CreateAsync(user, "Emp@12345");
+            // No password: nobody can log in as a dummy user.
+            var createResult = await userManager.CreateAsync(user);
             if (createResult.Succeeded)
             {
                 createdUsers.Add(user);

@@ -2,17 +2,16 @@ using InsightHub.Application.Interfaces;
 using InsightHub.Application.ViewModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace InsightHub.API.Controllers;
 
 [ApiController]
-[Authorize]
 [Route("api/[controller]")]
+[EnableRateLimiting(RateLimitPolicies.PublicLists)]
+[Authorize]
 public class NewsController : ControllerBase
 {
-    private const int MaxPageSize = 50;
-    private const int MaxPage = 10_000;
-
     private readonly INewsQuery _query;
 
     public NewsController(INewsQuery query)
@@ -21,21 +20,11 @@ public class NewsController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<IActionResult> GetArticles([FromBody] List<FelteredTracks> userTracks, [FromQuery] int page = 1, [FromQuery] int pageSize = 15)
+    public async Task<IActionResult> GetArticles([FromBody] List<CategoryFilter> userTracks, [FromQuery] int page = 1, [FromQuery] int pageSize = 15)
     {
-        if (userTracks == null || userTracks.Count == 0)
+        if (userTracks.Count == 0 || userTracks.Any(t => t == null))
         {
-            return BadRequest("No tracks provided.");
-        }
-
-        if (page < 1 || page > MaxPage)
-        {
-            return BadRequest($"page must be between 1 and {MaxPage}.");
-        }
-
-        if (pageSize < 1 || pageSize > MaxPageSize)
-        {
-            return BadRequest($"pageSize must be between 1 and {MaxPageSize}.");
+            return BadRequest(new { message = "At least one category is required." });
         }
 
         var categories = userTracks

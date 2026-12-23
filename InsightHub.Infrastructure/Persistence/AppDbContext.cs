@@ -59,6 +59,35 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             .HasIndex(x => x.ExternalId)
             .IsUnique();
 
+        // Index keys need a length limit, and these columns are used to filter and sort.
+        builder.Entity<JobOffer>(job =>
+        {
+            job.Property(x => x.Category).HasMaxLength(100);
+            job.HasIndex(x => new { x.Category, x.CreatedDate });
+            job.HasIndex(x => x.CreatedDate);
+        });
+
+        builder.Entity<NewsArticle>(article =>
+        {
+            article.Property(x => x.Url).HasMaxLength(NewsArticle.MaxUrlLength);
+            article.Property(x => x.Track).HasMaxLength(100);
+            article.HasIndex(x => x.Url).IsUnique();
+            article.HasIndex(x => new { x.Track, x.PublishedAt });
+            article.HasIndex(x => x.PublishedAt);
+        });
+
+        builder.Entity<InterviewQuestion>(question =>
+        {
+            question.Property(x => x.ExternalId).HasMaxLength(450);
+            question.Property(x => x.Category).HasMaxLength(100);
+            question.HasIndex(x => x.ExternalId).IsUnique().HasFilter("[ExternalId] <> N''");
+            question.HasIndex(x => x.Category);
+        });
+
+        builder.Entity<QuizResult>()
+            .HasIndex(r => r.UserId)
+            .IsUnique();
+
         builder.Entity<QuizResult>()
             .HasOne<ApplicationUser>()
             .WithMany()
